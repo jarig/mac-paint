@@ -192,4 +192,8 @@ final class DocumentStore: ObservableObject {
     func zoomIn() { zoom = Self.zoomLevels.first { $0 > zoom + 0.001 } ?? zoom }
     func zoomOut() { zoom = Self.zoomLevels.last { $0 < zoom - 0.001 } ?? zoom }
     func actualSize() { zoom = 1 }
+
+    func zoomToFit() {
+        if let container = canvasView?.enclosingScrollView?.superview as? CanvasContainerView { zoom = container.fitZoom() }
+    }
 }

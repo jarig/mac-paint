@@ -78,6 +78,7 @@ final class PaintWindowController: NSWindowController, NSWindowDelegate, NSMenuI
     @objc func zoomIn(_ sender: Any?) { store?.zoomIn() }
     @objc func zoomOut(_ sender: Any?) { store?.zoomOut() }
     @objc func actualSize(_ sender: Any?) { store?.actualSize() }
+    @objc func zoomToFit(_ sender: Any?) { store?.zoomToFit() }
     @objc func newLayer(_ sender: Any?) { store?.addLayer() }
 
     @objc func deleteLayer(_ sender: Any?) {

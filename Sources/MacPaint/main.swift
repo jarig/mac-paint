@@ -82,6 +82,7 @@ enum MainMenu {
             item("Zoom In", #selector(W.zoomIn(_:)), "="),
             item("Zoom Out", #selector(W.zoomOut(_:)), "-"),
             item("Actual Size", #selector(W.actualSize(_:)), "0"),
+            item("Zoom to Fit", #selector(W.zoomToFit(_:)), "9"),
         ])
         _ = submenu("Layer", [
             item("New Layer", #selector(W.newLayer(_:)), "N", [.command, .shift]),

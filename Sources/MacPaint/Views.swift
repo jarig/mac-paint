@@ -62,8 +62,10 @@ struct ToolbarView: View {
             HStack(spacing: 14) {
                 Picker("Tool", selection: $store.tool) {
                     ForEach(Tool.allCases) { tool in
-                        Label(tool.title, systemImage: tool.symbol).tag(tool)
+                        Image(systemName: tool.symbol)
+                            .accessibilityLabel(tool.title)
                             .help("\(tool.title) (\(String(tool.key).uppercased()))")
+                            .tag(tool)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -100,6 +102,8 @@ struct ToolbarView: View {
                 Button { store.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
                     .help("Zoom In (⌘=)")
                 Button("100%") { store.actualSize() }
+                Button { store.zoomToFit() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                    .help("Zoom to Fit (⌘9)")
             }
 
             HStack(spacing: 14) {

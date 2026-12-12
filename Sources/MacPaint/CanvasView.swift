@@ -12,6 +12,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private enum Drag {
         case move(id: UUID, start: CGPoint, original: PaintDocumentModel)
+        /// Dragging one endpoint handle (0 = start, 1 = end) of a selected line or dimension.
+        case endpoint(id: UUID, index: Int, original: PaintDocumentModel)
         case line(start: CGPoint)
         case square(start: CGPoint)
         case measure(start: CGPoint)
@@ -214,6 +216,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         switch store.tool {
         case .select:
             store.measureGuide = nil
+            if let id = store.selectedObjectID, let index = endpointHandle(of: store.selectedObject, at: precise) {
+                drag = .endpoint(id: id, index: index, original: store.model)
+                return
+            }
             guard let hit = store.model.hitTest(precise, tolerance: hitTolerance) else {
                 store.selectedObjectID = nil
                 return
@@ -274,6 +280,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             var moved = original
             moved.moveObject(id, by: p - start)
             store.model = moved
+        case let .endpoint(id, index, original):
+            guard let ends = Self.endpoints(of: original.object(id)) else { break }
+            let fixed = index == 0 ? ends.1 : ends.0
+            let q = shift ? Geometry.constrain45(from: fixed, to: p) : p
+            var edited = original
+            edited.updateObject(id) { Self.setEndpoint(of: &$0, index: index, to: q) }
+            store.model = edited
         case let .line(start):
             let end = shift ? Geometry.constrain45(from: start, to: p) : p
             draft = PaintObject(geometry: .line(start: start, end: end), style: store.style)
@@ -302,6 +315,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         switch drag {
         case let .move(_, _, original):
             store.commit("Move", from: original)
+        case let .endpoint(id, _, original):
+            store.commit(original.object(id)?.kindName == "Dimension" ? "Edit Dimension" : "Edit Line", from: original)
         case .line:
             if let draft, case let .line(s, e) = draft.geometry, s != e {
                 store.addObject(draft, actionName: "Draw Line")
@@ -332,6 +347,36 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case nil:
             break
         }
+    }
+
+    // MARK: Endpoint editing
+
+    static func endpoints(of object: PaintObject?) -> (CGPoint, CGPoint)? {
+        switch object?.geometry {
+        case let .line(s, e)?, let .dimension(s, e, _)?: return (s, e)
+        default: return nil
+        }
+    }
+
+    static func setEndpoint(of object: inout PaintObject, index: Int, to p: CGPoint) {
+        switch object.geometry {
+        case let .line(s, e):
+            object.geometry = .line(start: index == 0 ? p : s, end: index == 1 ? p : e)
+        case let .dimension(s, e, unit):
+            object.geometry = .dimension(start: index == 0 ? p : s, end: index == 1 ? p : e, unit: unit)
+        default:
+            break
+        }
+    }
+
+    /// Index of the endpoint handle under `point` (document pixels), if any.
+    private func endpointHandle(of object: PaintObject?, at point: CGPoint) -> Int? {
+        guard let (s, e) = Self.endpoints(of: object), let layer = object.flatMap({ store.model.layerContaining($0.id) }),
+              layer.isEditable else { return nil }
+        let radius = 6 / zoom
+        if hypot(point.x - e.x, point.y - e.y) <= radius { return 1 }
+        if hypot(point.x - s.x, point.y - s.y) <= radius { return 0 }
+        return nil
     }
 
     // MARK: Keyboard
@@ -610,7 +655,7 @@ final class CanvasContainerView: NSView {
         scrollView.documentView = canvas
         scrollView.hasHorizontalScroller = true
         scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = false
+        scrollView.autohidesScrollers = true
         scrollView.backgroundColor = NSColor(white: 0.55, alpha: 1)
         scrollView.drawsBackground = true
         horizontalRuler.canvas = canvas
@@ -642,8 +687,31 @@ final class CanvasContainerView: NSView {
         verticalRuler.needsDisplay = true
     }
 
+    private var didInitialFit = false
+
+    /// Zoom that shows the whole canvas in the scroll view (capped at 100%).
+    func fitZoom() -> CGFloat {
+        let size = scrollView.frame.size
+        let model = canvas.store.model
+        guard size.width > 50, size.height > 50 else { return 1 }
+        let z = min(1, (size.width - 2) / model.canvasWidth, (size.height - 2) / model.canvasHeight)
+        return max(0.1, (z * 100).rounded(.down) / 100)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
+        defer {
+            // A newly opened window starts zoomed to fit, so the whole canvas shows without scroll bars.
+            if !didInitialFit, window?.isVisible == true, scrollView.frame.width > 50 {
+                didInitialFit = true
+                canvas.store.zoom = fitZoom()
+            }
+        }
         let t = Self.rulerThickness
         corner.frame = NSRect(x: 0, y: 0, width: t, height: t)
         horizontalRuler.frame = NSRect(x: t, y: 0, width: max(0, bounds.width - t), height: t)

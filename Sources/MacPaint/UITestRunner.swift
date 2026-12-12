@@ -190,6 +190,15 @@ final class UITestRunner {
         return host.convert(NSPoint(x: f.midX, y: y), to: nil)
     }
 
+    private func checkFitsWithoutScrollBars(_ label: String) {
+        let scroll = canvas.enclosingScrollView
+        let hiddenH = scroll?.horizontalScroller.map { $0.isHidden || !(scroll?.hasHorizontalScroller ?? false) } ?? true
+        let hiddenV = scroll?.verticalScroller.map { $0.isHidden || !(scroll?.hasVerticalScroller ?? false) } ?? true
+        check("\(label) opens zoomed to fit (\(Int(store.zoom * 100))%)", store.zoom < 1 && canvas.visibleRect.contains(canvas.bounds),
+              "zoom \(store.zoom) visible \(canvas.visibleRect) bounds \(canvas.bounds)")
+        check("\(label) shows no scroll bars", hiddenH && hiddenV, "h hidden \(hiddenH) v hidden \(hiddenV)")
+    }
+
     // MARK: Helpers
 
     private func objects(_ kind: String) -> [PaintObject] {
@@ -248,7 +257,10 @@ final class UITestRunner {
         note("app active: \(NSApp.isActive), window key: \(window.isKeyWindow)")
         check("document window is visible", window.isVisible && window.frame.width > 600, "\(String(describing: window?.frame))")
         check("new document starts with one layer", store.model.layers.count == 1)
+        checkFitsWithoutScrollBars("new window")
         snapshot("01-launch.png")
+        store.actualSize()
+        await pause(200)
 
         await drawingTools()
         await selectionAndClipboard()
@@ -501,6 +513,31 @@ final class UITestRunner {
         store.setUnit(.px)
         await pause()
 
+        // Measure lines stay editable: drag an endpoint handle and the label follows.
+        await drag(from: CGPoint(x: 420, y: 400), to: CGPoint(x: 450, y: 440))
+        guard let dimID = store.selectedObjectID else { return check("dimension for editing", false) }
+        await key("v")
+        await drag(from: CGPoint(x: 450, y: 440), to: CGPoint(x: 480, y: 480))
+        check("dragging the end handle changes the measure line", selectedDimension.map { $0.start == CGPoint(x: 420, y: 400) && $0.end == CGPoint(x: 480, y: 480) } ?? false,
+              "\(String(describing: selectedDimension))")
+        check("…and its automatic label updates to 100 px", selectedDimension.map { DimensionStyle.label(start: $0.start, end: $0.end, unit: $0.unit) } == "100 px")
+        check("…same object identity", store.selectedObjectID == dimID)
+        await menu("z", 6, .command, "Undo")
+        check("one undo step restores the measure line", selectedDimension.map { $0.end == CGPoint(x: 450, y: 440) } ?? false)
+        await drag(from: CGPoint(x: 420, y: 400), to: CGPoint(x: 395, y: 360), mods: .shift)
+        let snapped = selectedDimension
+        check("Shift-dragging the start handle snaps to 45°", snapped.map {
+            $0.end == CGPoint(x: 450, y: 440) && abs(($0.end.x - $0.start.x) - ($0.end.y - $0.start.y)) < 1e-6 && $0.start.x < 420
+        } ?? false, "\(String(describing: snapped))")
+        if let d = snapped {
+            let mid = CGPoint(x: ((d.start.x + d.end.x) / 2).rounded(), y: ((d.start.y + d.end.y) / 2).rounded())
+            await drag(from: mid, to: mid + CGVector(dx: 20, dy: 0))
+            check("dragging the body still moves the whole measure line",
+                  selectedDimension.map { $0.end == CGPoint(x: 470, y: 440) && $0.start.x == d.start.x + 20 } ?? false,
+                  "\(String(describing: selectedDimension))")
+        }
+        await key("m")
+
         // The temporary guide shown while dragging is not exported; the committed dimension is.
         var midDragPNG: Data?
         await drag(from: CGPoint(x: 900, y: 200), to: CGPoint(x: 1000, y: 200)) { midDragPNG = DocumentRenderer.exportPNG(self.store.model) }
@@ -671,6 +708,7 @@ final class UITestRunner {
         attach(reopened)
         await pause(500)
         check("reopened window visible", window.isVisible)
+        checkFitsWithoutScrollBars("reopened window")
         check("reopened model identical (layers, IDs, geometry, styles, text, images)", store.model == saved)
         check("layer names/order/flags persisted", store.model.layers.map(\.name) == saved.layers.map(\.name))
         check("embedded image persisted", !objects("Image").isEmpty)
