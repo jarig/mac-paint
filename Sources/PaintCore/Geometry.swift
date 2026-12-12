@@ -43,11 +43,7 @@ public enum Measurement {
     public static func length(from a: CGPoint, to b: CGPoint) -> Double { hypot(b.x - a.x, b.y - a.y) }
 
     /// "50 px" for whole values, "42.4 px" otherwise.
-    public static func label(_ length: Double) -> String {
-        let rounded = (length * 10).rounded() / 10
-        if rounded == rounded.rounded() { return "\(Int(rounded)) px" }
-        return String(format: "%.1f px", rounded)
-    }
+    public static func label(_ length: Double) -> String { MeasureUnit.px.format(length) }
 }
 
 public enum TextMetrics {

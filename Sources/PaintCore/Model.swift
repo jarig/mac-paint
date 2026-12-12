@@ -43,6 +43,8 @@ public enum ObjectGeometry: Codable, Hashable, Sendable {
     case square(origin: CGPoint, side: Double)
     case text(origin: CGPoint, string: String)
     case image(frame: CGRect, png: Data)
+    /// Measure-tool dimension line. Its label is computed from the length; the unit is fixed at creation.
+    case dimension(start: CGPoint, end: CGPoint, unit: MeasureUnit)
 }
 
 public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
@@ -62,6 +64,7 @@ public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
         case .square: return "Square"
         case .text: return "Text"
         case .image: return "Image"
+        case .dimension: return "Dimension"
         }
     }
 
@@ -78,6 +81,11 @@ public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
             return CGRect(origin: origin, size: size)
         case let .image(frame, _):
             return frame
+        case let .dimension(start, end, unit):
+            let line = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+                              width: abs(end.x - start.x), height: abs(end.y - start.y))
+                .insetBy(dx: -DimensionStyle.tick, dy: -DimensionStyle.tick)
+            return line.union(DimensionStyle.labelRect(start: start, end: end, unit: unit))
         }
     }
 
@@ -88,6 +96,9 @@ public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
             return Geometry.distance(from: point, toSegment: start, end) <= style.lineWidth / 2 + tolerance
         case .square, .text, .image:
             return bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(point)
+        case let .dimension(start, end, unit):
+            return Geometry.distance(from: point, toSegment: start, end) <= style.lineWidth / 2 + tolerance
+                || DimensionStyle.labelRect(start: start, end: end, unit: unit).insetBy(dx: -tolerance, dy: -tolerance).contains(point)
         }
     }
 
@@ -102,6 +113,8 @@ public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
             copy.geometry = .text(origin: origin + d, string: string)
         case let .image(frame, png):
             copy.geometry = .image(frame: frame.offsetBy(dx: d.dx, dy: d.dy), png: png)
+        case let .dimension(start, end, unit):
+            copy.geometry = .dimension(start: start + d, end: end + d, unit: unit)
         }
         return copy
     }
@@ -117,14 +130,18 @@ public struct Layer: Codable, Hashable, Identifiable, Sendable {
     public var name: String
     public var isVisible: Bool
     public var isLocked: Bool
+    /// Brush paint for this layer (canvas-sized bitmap), drawn beneath the layer's objects.
+    public var raster: LayerRaster?
     /// Paint order: first object is drawn first (bottom).
     public var objects: [PaintObject]
 
-    public init(id: UUID = UUID(), name: String, isVisible: Bool = true, isLocked: Bool = false, objects: [PaintObject] = []) {
+    public init(id: UUID = UUID(), name: String, isVisible: Bool = true, isLocked: Bool = false,
+                raster: LayerRaster? = nil, objects: [PaintObject] = []) {
         self.id = id
         self.name = name
         self.isVisible = isVisible
         self.isLocked = isLocked
+        self.raster = raster
         self.objects = objects
     }
 
@@ -137,7 +154,8 @@ public struct ObjectRef: Hashable, Sendable {
 }
 
 public struct PaintDocumentModel: Codable, Equatable, Sendable {
-    public static let currentFormatVersion = 1
+    /// 2 adds layer rasters, dimension objects and the document unit.
+    public static let currentFormatVersion = 2
 
     public var formatVersion: Int
     public var canvasWidth: Double
@@ -145,6 +163,8 @@ public struct PaintDocumentModel: Codable, Equatable, Sendable {
     /// Paint order: first layer is the bottom layer.
     public var layers: [Layer]
     public var activeLayerID: UUID
+    /// Unit for rulers, live lengths and new dimension labels.
+    public var measureUnit: MeasureUnit
 
     public init(canvasWidth: Double = 1200, canvasHeight: Double = 800) {
         let layer = Layer(name: "Layer 1")
@@ -153,6 +173,21 @@ public struct PaintDocumentModel: Codable, Equatable, Sendable {
         self.canvasHeight = canvasHeight
         self.layers = [layer]
         self.activeLayerID = layer.id
+        self.measureUnit = .px
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case formatVersion, canvasWidth, canvasHeight, layers, activeLayerID, measureUnit
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        formatVersion = try c.decode(Int.self, forKey: .formatVersion)
+        canvasWidth = try c.decode(Double.self, forKey: .canvasWidth)
+        canvasHeight = try c.decode(Double.self, forKey: .canvasHeight)
+        layers = try c.decode([Layer].self, forKey: .layers)
+        activeLayerID = try c.decode(UUID.self, forKey: .activeLayerID)
+        measureUnit = try c.decodeIfPresent(MeasureUnit.self, forKey: .measureUnit) ?? .px
     }
 
     public var canvasSize: CGSize { CGSize(width: canvasWidth, height: canvasHeight) }
@@ -201,6 +236,15 @@ public struct PaintDocumentModel: Codable, Equatable, Sendable {
     public mutating func addToActiveLayer(_ object: PaintObject) -> Bool {
         guard let li = activeLayerIndex, layers[li].isEditable else { return false }
         layers[li].objects.append(object)
+        return true
+    }
+
+    /// Rasterises a brush stroke into the active layer's bitmap. Returns false when the layer is hidden or locked.
+    @discardableResult
+    public mutating func paint(_ stroke: BrushStroke) -> Bool {
+        guard let li = activeLayerIndex, layers[li].isEditable,
+              let raster = DocumentRenderer.rasterize(stroke, onto: layers[li].raster, canvasSize: canvasSize) else { return false }
+        layers[li].raster = raster
         return true
     }
 
@@ -296,6 +340,7 @@ public struct PaintDocumentModel: Codable, Equatable, Sendable {
             throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: "The document has no layers."])
         }
         var fixed = model
+        fixed.formatVersion = currentFormatVersion
         if fixed.layerIndex(fixed.activeLayerID) == nil { fixed.activeLayerID = fixed.layers[fixed.layers.count - 1].id }
         return fixed
     }

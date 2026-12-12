@@ -180,3 +180,95 @@ private func line(_ a: CGPoint, _ b: CGPoint, width: Double = 1) -> PaintObject 
         return { x, y in Array(copy[(y * w + x) * 4 ..< (y * w + x) * 4 + 3]) }
     }
 }
+
+@Suite struct UnitAndDimensionTests {
+    @Test func unitsAreFixedLabelScale() {
+        #expect(MeasureUnit.px.format(50) == "50 px")
+        #expect(MeasureUnit.mm.format(50) == "50 mm")
+        #expect(MeasureUnit.cm.format(50) == "5 cm")
+        #expect(MeasureUnit.mm.format(42.426) == "42.4 mm")
+        #expect(MeasureUnit.cm.format(42.426) == "4.24 cm")
+    }
+
+    @Test func dimensionLabelKeepsItsUnitAndFollowsGeometry() throws {
+        var model = PaintDocumentModel()
+        model.measureUnit = .cm
+        let dim = PaintObject(geometry: .dimension(start: CGPoint(x: 10, y: 10), end: CGPoint(x: 40, y: 50), unit: model.measureUnit))
+        model.addToActiveLayer(dim)
+        model.measureUnit = .mm
+        guard case let .dimension(s, e, unit)? = model.object(dim.id)?.geometry else { Issue.record("missing"); return }
+        #expect(DimensionStyle.label(start: s, end: e, unit: unit) == "5 cm")
+        // Label box sits beside the line and is hittable.
+        let box = DimensionStyle.labelRect(start: s, end: e, unit: unit)
+        #expect(model.hitTest(CGPoint(x: box.midX, y: box.midY))?.objectID == dim.id)
+        #expect(Geometry.distance(from: CGPoint(x: box.midX, y: box.midY), toSegment: s, e) > 4)
+
+        let restored = try PaintDocumentModel.decode(model.encoded())
+        #expect(restored == model && restored.measureUnit == .mm)
+    }
+
+    @Test func version1DocumentsStillOpen() throws {
+        var json = try JSONSerialization.jsonObject(with: PaintDocumentModel().encoded()) as! [String: Any]
+        json["formatVersion"] = 1
+        json["measureUnit"] = nil
+        let model = try PaintDocumentModel.decode(JSONSerialization.data(withJSONObject: json))
+        #expect(model.measureUnit == .px && model.layers[0].raster == nil)
+    }
+}
+
+@Suite struct BrushTests {
+    private func pixel(_ model: PaintDocumentModel, _ x: Int, _ y: Int) throws -> [UInt8] {
+        let png = try #require(DocumentRenderer.exportPNG(model))
+        let src = try #require(CGImageSourceCreateWithData(png as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
+        var px = [UInt8](repeating: 0, count: 4)
+        let ctx = try #require(CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
+        return Array(px[0..<3])
+    }
+
+    private let red = RGBAColor(red: 1, green: 0, blue: 0)
+
+    @Test(arguments: BrushKind.allCases)
+    func everyBrushPaintsInColourOnTheActiveLayer(kind: BrushKind) throws {
+        var model = PaintDocumentModel(canvasWidth: 100, canvasHeight: 100)
+        let stroke = BrushStroke(kind: kind, color: red, size: 4, points: [CGPoint(x: 10, y: 50), CGPoint(x: 50, y: 50), CGPoint(x: 90, y: 50)])
+        let painted = model.paint(stroke)
+        #expect(painted)
+        let p = try pixel(model, 50, 50)
+        #expect(p[0] > 200 && p[1] < 80 && p[2] < 80, "\(p)")
+        #expect(try pixel(model, 50, 90) == [255, 255, 255])
+    }
+
+    @Test func penWidthDependsOnDirection() {
+        // 45° nib: a stroke along the nib is thin, across it is wide.
+        let along = BrushStroke(kind: .pen, color: red, size: 5, points: [CGPoint(x: 20, y: 80), CGPoint(x: 80, y: 20)])
+        let across = BrushStroke(kind: .pen, color: red, size: 5, points: [CGPoint(x: 20, y: 20), CGPoint(x: 80, y: 80)])
+        func inked(_ s: BrushStroke) -> Int {
+            let img = DocumentRenderer.makeImage(width: 100, height: 100, opaqueBackground: false) { s.draw(in: $0) }!
+            var buf = [UInt8](repeating: 0, count: 100 * 100 * 4)
+            let ctx = CGContext(data: &buf, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 400,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: 100, height: 100))
+            return stride(from: 3, to: buf.count, by: 4).filter { buf[$0] > 128 }.count
+        }
+        #expect(inked(across) > inked(along) * 4)
+    }
+
+    @Test func paintingRespectsLayerStateAndPersists() throws {
+        var model = PaintDocumentModel(canvasWidth: 60, canvasHeight: 60)
+        let stroke = BrushStroke(kind: .brush, color: red, size: 3, points: [CGPoint(x: 10, y: 30), CGPoint(x: 50, y: 30)])
+        model.setLayerLocked(model.activeLayerID, true)
+        let refused = !model.paint(stroke)
+        #expect(refused && model.layers[0].raster == nil)
+        model.setLayerLocked(model.activeLayerID, false)
+        let painted = model.paint(stroke)
+        #expect(painted)
+        let restored = try PaintDocumentModel.decode(model.encoded())
+        #expect(restored == model)
+        model.setLayerVisible(model.activeLayerID, false)
+        #expect(try pixel(model, 30, 30) == [255, 255, 255])
+    }
+}

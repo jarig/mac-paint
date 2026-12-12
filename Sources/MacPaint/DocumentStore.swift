@@ -3,12 +3,13 @@ import Combine
 import PaintCore
 
 enum Tool: String, CaseIterable, Identifiable {
-    case select, line, square, text, measure
+    case select, brush, line, square, text, measure
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .select: return "Select"
+        case .brush: return "Brush"
         case .line: return "Line"
         case .square: return "Square"
         case .text: return "Text"
@@ -19,6 +20,7 @@ enum Tool: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .select: return "cursorarrow"
+        case .brush: return "paintbrush.pointed"
         case .line: return "line.diagonal"
         case .square: return "square"
         case .text: return "textformat"
@@ -30,6 +32,7 @@ enum Tool: String, CaseIterable, Identifiable {
     var key: Character {
         switch self {
         case .select: return "v"
+        case .brush: return "b"
         case .line: return "l"
         case .square: return "s"
         case .text: return "t"
@@ -52,6 +55,7 @@ final class DocumentStore: ObservableObject {
     @Published var tool: Tool = .select { didSet { if tool != oldValue { measureGuide = nil } } }
     @Published var zoom: CGFloat = 1
     @Published var style = ObjectStyle()
+    @Published var brushKind: BrushKind = .pencil
     @Published var measureGuide: MeasureGuide?
     /// Live segment while dragging with the Line tool (for the length readout).
     @Published var lineDraft: MeasureGuide?
@@ -63,8 +67,21 @@ final class DocumentStore: ObservableObject {
     weak var undoManager: UndoManager?
     weak var canvasView: CanvasView?
 
-    /// Length currently shown to the user: the live Line drag, or the Measure guide.
-    var displayedLength: Double? { (lineDraft ?? measureGuide)?.length }
+    /// Length currently shown to the user: a live Line/Measure drag, or the selected line/dimension.
+    var displayedLength: Double? {
+        if let live = lineDraft ?? measureGuide { return live.length }
+        switch selectedObject?.geometry {
+        case let .line(s, e)?, let .dimension(s, e, _)?: return Measurement.length(from: s, to: e)
+        default: return nil
+        }
+    }
+
+    var unit: MeasureUnit { model.measureUnit }
+
+    func setUnit(_ unit: MeasureUnit) {
+        guard unit != model.measureUnit else { return }
+        perform("Change Units") { $0.measureUnit = unit }
+    }
 
     static let zoomLevels: [CGFloat] = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8]
 

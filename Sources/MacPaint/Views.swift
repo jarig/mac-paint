@@ -50,41 +50,85 @@ struct ToolbarView: View {
                 set: { store.style.fillColor = $0.rgba })
     }
 
+    static let swatches: [RGBAColor] = [
+        RGBAColor(red: 0, green: 0, blue: 0), RGBAColor(red: 0.5, green: 0.5, blue: 0.5), RGBAColor(red: 1, green: 1, blue: 1),
+        RGBAColor(red: 0.85, green: 0.1, blue: 0.1), RGBAColor(red: 1, green: 0.55, blue: 0), RGBAColor(red: 1, green: 0.85, blue: 0),
+        RGBAColor(red: 0.1, green: 0.65, blue: 0.2), RGBAColor(red: 0.1, green: 0.35, blue: 0.9), RGBAColor(red: 0.5, green: 0.2, blue: 0.75),
+        RGBAColor(red: 0.55, green: 0.33, blue: 0.15),
+    ]
+
     var body: some View {
-        HStack(spacing: 14) {
-            Picker("Tool", selection: $store.tool) {
-                ForEach(Tool.allCases) { tool in
-                    Text(tool.title).tag(tool).help("\(tool.title) (\(String(tool.key).uppercased()))")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 14) {
+                Picker("Tool", selection: $store.tool) {
+                    ForEach(Tool.allCases) { tool in
+                        Label(tool.title, systemImage: tool.symbol).tag(tool)
+                            .help("\(tool.title) (\(String(tool.key).uppercased()))")
+                    }
                 }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 360)
-            .accessibilityIdentifier("toolbar.tool")
-
-            Divider().frame(height: 22)
-
-            ColorPicker("Stroke", selection: strokeColor, supportsOpacity: true)
-            Toggle("Fill", isOn: fillEnabled)
-            if store.style.fillColor != nil {
-                ColorPicker("Fill colour", selection: fillColor, supportsOpacity: true).labelsHidden()
-            }
-            Stepper("Width \(Int(store.style.lineWidth))", value: $store.style.lineWidth, in: 1...40)
+                .pickerStyle(.segmented)
+                .labelsHidden()
                 .fixedSize()
-            Stepper("Text \(Int(store.style.fontSize))", value: $store.style.fontSize, in: 8...200, step: 2)
+                .accessibilityIdentifier("toolbar.tool")
+
+                if store.tool == .brush {
+                    Picker("Brush", selection: $store.brushKind) {
+                        ForEach(BrushKind.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .help("Pencil: hard thin line · Brush: soft wide stroke · Pen: calligraphy nib")
+                    .accessibilityIdentifier("toolbar.brushKind")
+                }
+
+                Spacer()
+
+                Picker("Units", selection: Binding(get: { store.unit }, set: { store.setUnit($0) })) {
+                    ForEach(MeasureUnit.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
                 .fixedSize()
+                .help("Units for rulers and new measurements (1 px = 1 mm)")
+                .accessibilityIdentifier("toolbar.units")
 
-            Spacer()
+                Button { store.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
+                    .help("Zoom Out (⌘-)")
+                Text("\(Int((store.zoom * 100).rounded()))%")
+                    .monospacedDigit()
+                    .frame(width: 44)
+                    .accessibilityIdentifier("toolbar.zoom")
+                Button { store.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
+                    .help("Zoom In (⌘=)")
+                Button("100%") { store.actualSize() }
+            }
 
-            Button { store.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
-                .help("Zoom Out (⌘-)")
-            Text("\(Int((store.zoom * 100).rounded()))%")
-                .monospacedDigit()
-                .frame(width: 48)
-                .accessibilityIdentifier("toolbar.zoom")
-            Button { store.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
-                .help("Zoom In (⌘=)")
-            Button("100%") { store.actualSize() }
+            HStack(spacing: 14) {
+                ColorPicker("Colour", selection: strokeColor, supportsOpacity: true)
+                HStack(spacing: 4) {
+                    ForEach(Self.swatches, id: \.self) { color in
+                        Button { store.style.strokeColor = color } label: {
+                            Circle()
+                                .fill(Color(cgColor: color.cgColor))
+                                .overlay(Circle().stroke(Color.secondary.opacity(0.6), lineWidth: 1))
+                                .overlay(Circle().stroke(Color.accentColor, lineWidth: 2).padding(-3)
+                                    .opacity(store.style.strokeColor == color ? 1 : 0))
+                                .frame(width: 16, height: 16)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Use this colour")
+                    }
+                }
+                Divider().frame(height: 18)
+                Toggle("Fill", isOn: fillEnabled)
+                if store.style.fillColor != nil {
+                    ColorPicker("Fill colour", selection: fillColor, supportsOpacity: true).labelsHidden()
+                }
+                Stepper("Width \(Int(store.style.lineWidth))", value: $store.style.lineWidth, in: 1...40)
+                    .fixedSize()
+                Stepper("Text \(Int(store.style.fontSize))", value: $store.style.fontSize, in: 8...200, step: 2)
+                    .fixedSize()
+                Spacer()
+            }
         }
         .controlSize(.small)
         .padding(.horizontal, 10)
@@ -225,12 +269,12 @@ struct StatusBar: View {
     var body: some View {
         HStack(spacing: 16) {
             if let p = store.cursorDocPoint {
-                Text("\(Int(p.x)), \(Int(p.y)) px").monospacedDigit()
+                Text("\(store.unit.formatValue(p.x)), \(store.unit.formatValue(p.y)) \(store.unit.rawValue)").monospacedDigit()
             } else {
                 Text("—")
             }
             if let length = store.displayedLength {
-                Text("Length: \(Measurement.label(length))")
+                Text("Length: \(store.unit.format(length))")
                     .monospacedDigit()
                     .accessibilityIdentifier("status.length")
                     .testAnchor("status.length")

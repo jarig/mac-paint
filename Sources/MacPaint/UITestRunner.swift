@@ -254,6 +254,7 @@ final class UITestRunner {
         await selectionAndClipboard()
         await externateImagePaste()
         await measurementAndRulers()
+        await brushes()
         await layers()
         await persistenceAndExport()
 
@@ -413,11 +414,19 @@ final class UITestRunner {
         check("TIFF-only clipboard image pastes too", tiffObject?.bounds.size == CGSize(width: 20, height: 10))
     }
 
-    // 3. Rulers and measurement at different zoom/scroll
+    // 3. Rulers and measurement at different zoom/scroll; measure drags leave labelled dimension lines
+    private var selectedDimension: (start: CGPoint, end: CGPoint, unit: MeasureUnit)? {
+        if case let .dimension(s, e, u)? = store.selectedObject?.geometry { return (s, e, u) }
+        return nil
+    }
+
     private func measureCheck(_ label: String, from a: CGPoint, by d: CGVector) async {
-        await drag(from: a, to: a + d)
-        let length = store.measureGuide?.length ?? -1
-        check("Measure 30×40 reads 50 px \(label)", near(length, 50), "\(length)")
+        var live: Double?
+        await drag(from: a, to: a + d) { live = self.store.measureGuide?.length }
+        let dim = selectedDimension
+        let length = dim.map { Measurement.length(from: $0.start, to: $0.end) } ?? -1
+        check("Measure 30×40 reads 50 px \(label) (live and committed)", near(live ?? -1, 50) && near(length, 50), "live \(String(describing: live)), dim \(length)")
+        check("…labelled automatically \(label)", dim.map { DimensionStyle.label(start: $0.start, end: $0.end, unit: $0.unit) } == "50 px")
     }
 
     private func measurementAndRulers() async {
@@ -435,22 +444,27 @@ final class UITestRunner {
                 && abs(hr.docValue(atRulerPosition: hr.position(ofDoc: 123)) - 123) < 0.01
         }
         check("rulers aligned to document origin at 100%", rulerAligned())
+        let objectCount = store.model.layers.flatMap(\.objects).count
         await measureCheck("at 100%", from: CGPoint(x: 700, y: 250), by: CGVector(dx: 30, dy: 40))
+        check("measure drag adds one dimension object", store.model.layers.flatMap(\.objects).count == objectCount + 1
+            && store.selectedObject?.kindName == "Dimension")
         check("status bar shows measured length", TestAnchors.frames["status.length"] != nil
-            && Measurement.label(store.displayedLength ?? 0) == "50 px")
-        let shiftStart = CGPoint(x: 700, y: 320)
-        await drag(from: shiftStart, to: CGPoint(x: 790, y: 330), mods: .shift)
-        check("Shift constrains Measure to 45°", store.measureGuide.map { $0.end.y == shiftStart.y } ?? false)
-        check("measure creates no document objects", !store.model.layers.flatMap(\.objects).contains { $0.kindName == "Measure" })
+            && store.unit.format(store.displayedLength ?? 0) == "50 px")
+        await menu("z", 6, .command, "Undo")
+        check("undo removes the dimension", store.model.layers.flatMap(\.objects).count == objectCount)
+        await menu("Z", 6, [.command, .shift], "Redo")
+        let shiftStart = CGPoint(x: 700, y: 330)
+        await drag(from: shiftStart, to: CGPoint(x: 790, y: 340), mods: .shift)
+        check("Shift constrains Measure to 45°", selectedDimension.map { $0.end.y == shiftStart.y } ?? false)
         snapshot("04-measure-100.png")
 
         store.zoom = 2
         await pause(200)
         check("zoom is 200%", canvas.frame.width == store.model.canvasWidth * 2)
         check("rulers aligned at 200%", rulerAligned())
-        await measureCheck("at 200%", from: CGPoint(x: 700, y: 250), by: CGVector(dx: 30, dy: 40))
-        let screenDistance = hypot(windowPoint(CGPoint(x: 730, y: 290)).x - windowPoint(CGPoint(x: 700, y: 250)).x,
-                                   windowPoint(CGPoint(x: 730, y: 290)).y - windowPoint(CGPoint(x: 700, y: 250)).y)
+        await measureCheck("at 200%", from: CGPoint(x: 780, y: 250), by: CGVector(dx: 30, dy: 40))
+        let screenDistance = hypot(windowPoint(CGPoint(x: 810, y: 290)).x - windowPoint(CGPoint(x: 780, y: 250)).x,
+                                   windowPoint(CGPoint(x: 810, y: 290)).y - windowPoint(CGPoint(x: 780, y: 250)).y)
         check("…while covering 100 screen points", near(screenDistance, 100), "\(screenDistance)")
         snapshot("05-measure-200.png")
 
@@ -459,21 +473,78 @@ final class UITestRunner {
         check("canvas scrolled", canvas.visibleRect.minX > 1000, "\(canvas.visibleRect)")
         check("rulers aligned after scrolling", rulerAligned())
         let a = CGPoint(x: (canvas.visibleDocRect.midX).rounded(), y: (canvas.visibleDocRect.midY).rounded())
-        await drag(from: a, to: a + CGVector(dx: 30, dy: 40))
-        check("Measure 30×40 reads 50 px at 200% after scrolling", near(store.measureGuide?.length ?? -1, 50), "\(String(describing: store.measureGuide))")
+        await measureCheck("at 200% after scrolling", from: a, by: CGVector(dx: 30, dy: 40))
         snapshot("06-measure-scrolled.png")
 
         store.zoom = 1
         await pause(200)
         canvas.scroll(.zero)
         await pause(100)
-        await key("v")
-        check("switching tools clears the temporary guide", store.measureGuide == nil)
-        await key("m")
-        await drag(from: CGPoint(x: 900, y: 150), to: CGPoint(x: 1000, y: 150))
+
+        // Units: new labels use the current unit; existing labels keep theirs.
+        store.setUnit(.mm)
+        await pause()
+        await drag(from: CGPoint(x: 900, y: 100), to: CGPoint(x: 930, y: 140))
+        let mmDim = store.selectedObjectID
+        check("mm: 30×40 labelled 50 mm", selectedDimension.map { DimensionStyle.label(start: $0.start, end: $0.end, unit: $0.unit) } == "50 mm")
+        store.setUnit(.cm)
+        await pause()
+        await drag(from: CGPoint(x: 1000, y: 100), to: CGPoint(x: 1030, y: 140))
+        check("cm: 30×40 labelled 5 cm", selectedDimension.map { DimensionStyle.label(start: $0.start, end: $0.end, unit: $0.unit) } == "5 cm")
+        check("existing mm label unchanged after switching to cm",
+              mmDim.flatMap { store.model.object($0) }.map { if case .dimension(_, _, .mm) = $0.geometry { return true } else { return false } } ?? false)
+        check("rulers and status use the chosen unit", store.unit.format(50) == "5 cm" && hr?.canvas?.store.unit == .cm)
+        snapshot("06b-units.png")
+        await menu("z", 6, .command, "Undo")
+        await menu("z", 6, .command, "Undo")
+        check("unit change is undoable", store.unit == .mm)
+        store.setUnit(.px)
+        await pause()
+
+        // The temporary guide shown while dragging is not exported; the committed dimension is.
+        var midDragPNG: Data?
+        await drag(from: CGPoint(x: 900, y: 200), to: CGPoint(x: 1000, y: 200)) { midDragPNG = DocumentRenderer.exportPNG(self.store.model) }
+        check("temporary guide is not exported", midDragPNG.map { isWhite(pixel($0, 950, 200)) } ?? false)
         let png = DocumentRenderer.exportPNG(store.model)!
-        check("measurement guide is not exported", isWhite(pixel(png, 950, 150)), "\(pixel(png, 950, 150))")
+        check("committed dimension line is exported", !isWhite(pixel(png, 950, 200)), "\(pixel(png, 950, 200))")
         await key("v")
+    }
+
+    // 3b. Raster brushes
+    private func brushes() async {
+        await key("b")
+        check("B key selects Brush tool", store.tool == .brush)
+        let colours: [(BrushKind, RGBAColor)] = [
+            (.pencil, ToolbarView.swatches[3]), (.brush, ToolbarView.swatches[7]), (.pen, ToolbarView.swatches[6]),
+        ]
+        for (i, (kind, colour)) in colours.enumerated() {
+            store.brushKind = kind
+            store.style.strokeColor = colour
+            store.style.lineWidth = 3
+            let y = 690 + Double(i) * 35
+            let before = store.model.layers.first { $0.id == store.model.activeLayerID }?.raster
+            var preview = false
+            await drag(from: CGPoint(x: 760, y: y), to: CGPoint(x: 1100, y: y + 10)) {
+                preview = self.canvas.liveStroke != nil && self.store.model.activeLayer?.raster == before
+            }
+            let after = store.model.activeLayer?.raster
+            check("\(kind.title): live preview while dragging", preview)
+            check("\(kind.title): stroke rasterised into the active layer on release", after != nil && after != before)
+            let png = DocumentRenderer.exportPNG(store.model)!
+            let p = pixel(png, 930, Int(y + 5))
+            let c = (Int(colour.red * 255), Int(colour.green * 255), Int(colour.blue * 255))
+            check("\(kind.title): painted in the chosen colour", abs(p.r - c.0) < 70 && abs(p.g - c.1) < 70 && abs(p.b - c.2) < 70, "\(p) vs \(c)")
+            await menu("z", 6, .command, "Undo")
+            check("\(kind.title): one undo step per stroke", store.model.activeLayer?.raster == before)
+            await menu("Z", 6, [.command, .shift], "Redo")
+            check("\(kind.title): redo restores the stroke", store.model.activeLayer?.raster == after)
+        }
+        store.style.strokeColor = .black
+        store.style.lineWidth = 2
+        await key("v")
+        await click(CGPoint(x: 930, y: 695))
+        check("brush paint is not a selectable object", store.selectedObjectID == nil)
+        snapshot("07a-brushes.png")
     }
 
     // 4. Layers (driven through the Layer menu; the panel buttons call the same store operations)
@@ -526,6 +597,10 @@ final class UITestRunner {
         await key("s")
         await drag(from: CGPoint(x: 900, y: 600), to: CGPoint(x: 950, y: 650))
         check("cannot draw on locked active layer", store.model.layers.flatMap(\.objects).count == count)
+        let raster = store.model.activeLayer?.raster
+        await key("b")
+        await drag(from: CGPoint(x: 900, y: 600), to: CGPoint(x: 950, y: 650))
+        check("cannot paint on locked active layer", store.model.activeLayer?.raster == raster)
         await key("v")
         await menu("L", 37, [.command, .shift], "Unlock Layer")
         check("layer unlocked", store.model.layers.last?.isLocked == false)
@@ -615,10 +690,11 @@ final class UITestRunner {
         await menu("z", 6, .command, "Undo")
         check("undo works after reopen", origin(square.id) == CGPoint(x: 220, y: 220))
 
-        // Export with a selection and a measurement guide on screen.
+        check("brush paint persisted", store.model.layers.contains { $0.raster != nil })
+
+        // Export with a selection on screen.
         await click(CGPoint(x: 260, y: 260))
-        await key("m")
-        await drag(from: CGPoint(x: 900, y: 150), to: CGPoint(x: 1000, y: 150))
+        check("selection present before export", store.selectedObjectID != nil)
         let before = store.model
         let exportURL = dir.appendingPathComponent("export.png")
         do { try reopened.exportPNG(to: exportURL) } catch { check("export", false, "\(error)") }
@@ -628,10 +704,20 @@ final class UITestRunner {
         check("export does not flatten or modify the native document", store.model == before && store.model.layers.count == 2)
         if rep != nil {
             check("export contains visible layer content (blue fill)", pixel(png, 270, 270).b > 200 && pixel(png, 270, 270).r < 50, "\(pixel(png, 270, 270))")
-            check("export omits measurement guide", isWhite(pixel(png, 950, 150)))
             check("export omits selection handles", isWhite(pixel(png, 247, 247)), "\(pixel(png, 247, 247))")
             check("export draws square stroke", !isWhite(pixel(png, 220, 260)))
+            check("export includes brush paint", !isWhite(pixel(png, 930, 695)), "\(pixel(png, 930, 695))")
+            check("export includes dimension lines", !isWhite(pixel(png, 950, 200)))
         }
+        // …and with a temporary measure guide on screen.
+        await key("m")
+        var guidePNG: Data?
+        await drag(from: CGPoint(x: 900, y: 300), to: CGPoint(x: 1000, y: 300)) {
+            try? reopened.exportPNG(to: exportURL)
+            guidePNG = try? Data(contentsOf: exportURL)
+        }
+        check("export omits the temporary measure guide", guidePNG.map { isWhite(pixel($0, 950, 300)) } ?? false)
+        await key("v")
         guard let layer2 = store.model.layers.last?.id, store.model.layers.count > 1 else { return }
         store.setLayerVisible(layer2, false)
         await pause()

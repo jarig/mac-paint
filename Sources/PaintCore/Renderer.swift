@@ -13,13 +13,42 @@ public enum DocumentRenderer {
         ctx.fill(CGRect(origin: .zero, size: model.canvasSize))
     }
 
-    /// Draws visible layers in paint order. `skipping` hides an object (e.g. one being edited inline).
-    public static func drawLayers(_ model: PaintDocumentModel, in ctx: CGContext, skipping: UUID? = nil) {
+    /// Draws visible layers in paint order: each layer's brush raster, then its objects.
+    /// `skipping` hides an object (e.g. one being edited inline); `liveStroke` previews an unfinished brush stroke.
+    public static func drawLayers(_ model: PaintDocumentModel, in ctx: CGContext, skipping: UUID? = nil,
+                                  liveStroke: (layerID: UUID, stroke: BrushStroke)? = nil) {
         for layer in model.layers where layer.isVisible {
+            if let raster = layer.raster, let image = cgImage(for: raster.id, png: raster.png) {
+                drawFlipped(image, in: CGRect(origin: .zero, size: model.canvasSize), ctx: ctx)
+            }
+            if let live = liveStroke, live.layerID == layer.id { live.stroke.draw(in: ctx) }
             for object in layer.objects where object.id != skipping {
                 draw(object, in: ctx)
             }
         }
+    }
+
+    private static func drawFlipped(_ image: CGImage, in rect: CGRect, ctx: CGContext) {
+        ctx.saveGState()
+        ctx.translateBy(x: rect.minX, y: rect.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.interpolationQuality = .none
+        ctx.draw(image, in: CGRect(origin: .zero, size: rect.size))
+        ctx.restoreGState()
+    }
+
+    /// New layer bitmap with `stroke` painted over `base`.
+    public static func rasterize(_ stroke: BrushStroke, onto base: LayerRaster?, canvasSize: CGSize) -> LayerRaster? {
+        let image = makeImage(width: Int(canvasSize.width), height: Int(canvasSize.height), opaqueBackground: false) { ctx in
+            if let base, let old = cgImage(for: base.id, png: base.png) {
+                drawFlipped(old, in: CGRect(origin: .zero, size: canvasSize), ctx: ctx)
+            }
+            stroke.draw(in: ctx)
+        }
+        guard let image, let png = pngData(image) else { return nil }
+        let raster = LayerRaster(png: png)
+        imageCache.setObject(image, forKey: raster.id as NSUUID)
+        return raster
     }
 
     public static func draw(_ object: PaintObject, in ctx: CGContext) {
@@ -63,11 +92,35 @@ public enum DocumentRenderer {
             }
         case let .image(frame, png):
             guard let image = cgImage(for: object.id, png: png) else { return }
-            ctx.translateBy(x: frame.minX, y: frame.maxY)
-            ctx.scaleBy(x: 1, y: -1)
-            ctx.interpolationQuality = .none
-            ctx.draw(image, in: CGRect(origin: .zero, size: frame.size))
+            drawFlipped(image, in: frame, ctx: ctx)
+        case let .dimension(start, end, unit):
+            drawDimension(start: start, end: end, unit: unit, style: style, in: ctx)
         }
+    }
+
+    private static func drawDimension(start: CGPoint, end: CGPoint, unit: MeasureUnit, style: ObjectStyle, in ctx: CGContext) {
+        let color = style.strokeColor.cgColor
+        ctx.setStrokeColor(color)
+        ctx.setLineWidth(max(1, style.lineWidth / 2))
+        ctx.move(to: start)
+        ctx.addLine(to: end)
+        // End ticks perpendicular to the segment.
+        let n = DimensionStyle.normal(start, end)
+        let t = DimensionStyle.tick
+        for p in [start, end] {
+            ctx.move(to: CGPoint(x: p.x + n.dx * t, y: p.y + n.dy * t))
+            ctx.addLine(to: CGPoint(x: p.x - n.dx * t, y: p.y - n.dy * t))
+        }
+        ctx.strokePath()
+
+        let box = DimensionStyle.labelRect(start: start, end: end, unit: unit)
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.85))
+        ctx.addPath(CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil))
+        ctx.fillPath()
+        var labelStyle = style
+        labelStyle.fontSize = DimensionStyle.fontSize
+        let origin = CGPoint(x: box.minX + DimensionStyle.labelPadding.width, y: box.minY + DimensionStyle.labelPadding.height)
+        draw(PaintObject(geometry: .text(origin: origin, string: DimensionStyle.label(start: start, end: end, unit: unit)), style: labelStyle), in: ctx)
     }
 
     static func cgImage(for id: UUID, png: Data) -> CGImage? {

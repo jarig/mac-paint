@@ -15,10 +15,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case line(start: CGPoint)
         case square(start: CGPoint)
         case measure(start: CGPoint)
+        case paint
     }
 
     private var drag: Drag?
     private var draft: PaintObject?
+    /// Brush stroke being painted; rasterised into the active layer on mouse-up.
+    private(set) var liveStroke: BrushStroke?
 
     private(set) var textEditor: NSTextView?
     private var editingObjectID: UUID?
@@ -103,7 +106,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         ctx.saveGState()
         ctx.scaleBy(x: zoom, y: zoom)
         DocumentRenderer.drawBackground(store.model, in: ctx)
-        DocumentRenderer.drawLayers(store.model, in: ctx, skipping: textEditor == nil ? nil : editingObjectID)
+        DocumentRenderer.drawLayers(store.model, in: ctx, skipping: textEditor == nil ? nil : editingObjectID,
+                                    liveStroke: liveStroke.map { (store.model.activeLayerID, $0) })
         if let draft { DocumentRenderer.draw(draft, in: ctx) }
         ctx.restoreGState()
 
@@ -117,9 +121,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func drawSelection(_ object: PaintObject) {
         let accent = NSColor.controlAccentColor
         let handles: [CGPoint]
-        if case let .line(start, end) = object.geometry {
+        switch object.geometry {
+        case let .line(start, end), let .dimension(start, end, _):
             handles = [start, end]
-        } else {
+        default:
             let b = object.bounds
             let r = NSRect(x: b.minX * zoom, y: b.minY * zoom, width: b.width * zoom, height: b.height * zoom).insetBy(dx: -2, dy: -2)
             let path = NSBezierPath(rect: r)
@@ -156,7 +161,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     private func drawLengthLabel(_ guide: MeasureGuide) {
-        let text = Measurement.label(guide.length) as NSString
+        let text = store.unit.format(guide.length) as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
             .foregroundColor: NSColor.white,
@@ -230,6 +235,15 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             store.selectedObjectID = nil
             drag = .measure(start: p)
             store.measureGuide = MeasureGuide(start: p, end: p)
+        case .brush:
+            guard store.model.canEditActiveLayer else {
+                store.reportLockedLayer()
+                return
+            }
+            store.selectedObjectID = nil
+            liveStroke = BrushStroke(kind: store.brushKind, color: store.style.strokeColor, size: store.style.lineWidth, points: [precise])
+            drag = .paint
+            needsDisplay = true
         case .text:
             if let hit = store.model.hitTest(precise, tolerance: hitTolerance),
                let object = store.model.object(hit.objectID), object.textString != nil {
@@ -249,6 +263,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         store.cursorDocPoint = p
         let shift = event.modifierFlags.contains(.shift)
         switch drag {
+        case .paint:
+            let raw = convert(event.locationInWindow, from: nil)
+            let q = CGPoint(x: raw.x / zoom, y: raw.y / zoom)
+            if let last = liveStroke?.points.last, hypot(q.x - last.x, q.y - last.y) >= 0.5 {
+                liveStroke?.points.append(q)
+                needsDisplay = true
+            }
         case let .move(id, start, original):
             var moved = original
             moved.moveObject(id, by: p - start)
@@ -289,7 +310,26 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             if let draft, case let .square(_, side) = draft.geometry, side > 0 {
                 store.addObject(draft, actionName: "Draw Square")
             }
-        case .measure, nil:
+        case .paint:
+            if let stroke = liveStroke {
+                liveStroke = nil
+                store.perform("Paint \(stroke.kind.title)") { $0.paint(stroke) }
+            }
+        case .measure:
+            // A measure drag leaves a saved dimension line with an automatic label in the current unit.
+            if let guide = store.measureGuide, guide.length > 0, store.model.canEditActiveLayer {
+                var style = store.style
+                style.fillColor = nil
+                let object = PaintObject(geometry: .dimension(start: guide.start, end: guide.end, unit: store.unit), style: style)
+                store.addObject(object, actionName: "Add Dimension")
+                store.measureGuide = nil
+                store.selectedObjectID = object.id
+            } else if let guide = store.measureGuide, guide.length > 0 {
+                store.reportLockedLayer()
+            } else {
+                store.measureGuide = nil
+            }
+        case nil:
             break
         }
     }
@@ -527,10 +567,10 @@ final class RulerView: NSView {
             let tick = isMajor ? thickness * 0.6 : thickness * 0.25
             if orientation == .horizontal {
                 NSRect(x: pos - 0.5, y: thickness - tick, width: 1, height: tick).fill()
-                if isMajor { ("\(Int(v))" as NSString).draw(at: NSPoint(x: pos + 2, y: 1), withAttributes: attrs) }
+                if isMajor { (canvas.store.unit.formatValue(v) as NSString).draw(at: NSPoint(x: pos + 2, y: 1), withAttributes: attrs) }
             } else {
                 NSRect(x: thickness - tick, y: pos - 0.5, width: tick, height: 1).fill()
-                if isMajor { ("\(Int(v))" as NSString).draw(at: NSPoint(x: 1, y: pos + 1), withAttributes: attrs) }
+                if isMajor { (canvas.store.unit.formatValue(v) as NSString).draw(at: NSPoint(x: 1, y: pos + 1), withAttributes: attrs) }
             }
             v += minor
         }
