@@ -4,7 +4,7 @@ import PaintCore
 
 /// AppKit canvas: mouse tracking, drawing tools, selection, clipboard and inline text editing.
 /// The view's coordinate space is document pixels multiplied by the zoom factor (y down).
-final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
+final class CanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, NSMenuItemValidation {
     let store: DocumentStore
     private var cancellables: Set<AnyCancellable> = []
     private var lastZoom: CGFloat
@@ -29,6 +29,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private var editingObjectID: UUID?
     private var editingOrigin: CGPoint = .zero
     private var editingStyle = ObjectStyle()
+
+    /// Inline field for typing a custom measure label.
+    private(set) var labelEditor: NSTextField?
+    private var labelEditingID: UUID?
 
     private var pasteCount = 0
     private var lastPasteChangeCount = -1
@@ -59,10 +63,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     // MARK: Store sync
 
     private func storeDidChange() {
-        if store.zoom != lastZoom, textEditor != nil { finishTextEditing() }
+        if store.zoom != lastZoom { finishTextEditing() }
         if store.tool != lastTool {
             lastTool = store.tool
-            if textEditor != nil { finishTextEditing() }
+            finishTextEditing()
             window?.invalidateCursorRects(for: self)
         }
         updateFrameSize()
@@ -124,7 +128,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let accent = NSColor.controlAccentColor
         let handles: [CGPoint]
         switch object.geometry {
-        case let .line(start, end), let .dimension(start, end, _):
+        case let .line(start, end), let .dimension(start, end, _, _):
             handles = [start, end]
         default:
             let b = object.bounds
@@ -201,7 +205,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     // MARK: Mouse
 
     override func mouseDown(with event: NSEvent) {
-        if textEditor != nil {
+        if textEditor != nil || labelEditor != nil {
             // A click outside the inline editor finishes editing.
             finishTextEditing()
             return
@@ -225,9 +229,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 return
             }
             store.selectedObjectID = hit.objectID
-            if event.clickCount >= 2, let object = store.model.object(hit.objectID), object.textString != nil {
-                beginTextEditing(existing: object)
-                return
+            if event.clickCount >= 2, let object = store.model.object(hit.objectID) {
+                if object.textString != nil { return beginTextEditing(existing: object) }
+                if object.dimensionLabel != nil { return beginLabelEditing(object) }
             }
             drag = .move(id: hit.objectID, start: p, original: store.model)
         case .line, .square:
@@ -238,6 +242,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             store.selectedObjectID = nil
             drag = store.tool == .line ? .line(start: p) : .square(start: p)
         case .measure:
+            if event.clickCount >= 2, let hit = store.model.hitTest(precise, tolerance: hitTolerance),
+               let object = store.model.object(hit.objectID), object.dimensionLabel != nil {
+                store.measureGuide = nil
+                store.selectedObjectID = object.id
+                return beginLabelEditing(object)
+            }
             store.selectedObjectID = nil
             drag = .measure(start: p)
             store.measureGuide = MeasureGuide(start: p, end: p)
@@ -353,7 +363,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     static func endpoints(of object: PaintObject?) -> (CGPoint, CGPoint)? {
         switch object?.geometry {
-        case let .line(s, e)?, let .dimension(s, e, _)?: return (s, e)
+        case let .line(s, e)?, let .dimension(s, e, _, _)?: return (s, e)
         default: return nil
         }
     }
@@ -362,8 +372,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         switch object.geometry {
         case let .line(s, e):
             object.geometry = .line(start: index == 0 ? p : s, end: index == 1 ? p : e)
-        case let .dimension(s, e, unit):
-            object.geometry = .dimension(start: index == 0 ? p : s, end: index == 1 ? p : e, unit: unit)
+        case let .dimension(s, e, unit, custom):
+            object.geometry = .dimension(start: index == 0 ? p : s, end: index == 1 ? p : e, unit: unit, customLabel: custom)
         default:
             break
         }
@@ -389,6 +399,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return
         }
         switch event.keyCode {
+        case 36, 76: // return, enter: edit the selected measure line's label
+            if let object = store.selectedObject, object.dimensionLabel != nil {
+                beginLabelEditing(object)
+            } else {
+                super.keyDown(with: event)
+            }
         case 51, 117: // delete, forward delete
             store.deleteSelection()
         case 53: // escape
@@ -523,8 +539,68 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         return false
     }
 
+    // MARK: Custom measure labels
+
+    /// Shows a field over the label; Return commits, Esc cancels, an empty value restores the automatic length.
+    func beginLabelEditing(_ object: PaintObject) {
+        guard case let .dimension(s, e, unit, custom) = object.geometry,
+              store.model.layerContaining(object.id)?.isEditable == true else { return }
+        let box = DimensionStyle.labelRect(start: s, end: e, unit: unit, custom: custom)
+        let width = max(box.width * zoom + 24, 90)
+        let height = DimensionStyle.fontSize * zoom + 10
+        let field = NSTextField(string: object.dimensionLabel ?? "")
+        field.frame = NSRect(x: box.midX * zoom - width / 2, y: box.midY * zoom - height / 2, width: width, height: height)
+        field.font = NSFont(name: TextMetrics.fontName, size: DimensionStyle.fontSize * zoom)
+        field.placeholderString = unit.format(Measurement.length(from: s, to: e))
+        field.alignment = .center
+        field.delegate = self
+        field.setAccessibilityIdentifier("canvas.labelEditor")
+        addSubview(field)
+        labelEditor = field
+        labelEditingID = object.id
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === labelEditor else { return false }
+        if selector == #selector(insertNewline(_:)) {
+            finishLabelEditing(commit: true)
+            return true
+        }
+        if selector == #selector(cancelOperation(_:)) {
+            finishLabelEditing(commit: false)
+            return true
+        }
+        return false
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        if (notification.object as AnyObject?) === labelEditor { finishLabelEditing(commit: true) }
+    }
+
+    func finishLabelEditing(commit: Bool) {
+        guard let field = labelEditor, let id = labelEditingID else { return }
+        labelEditor = nil
+        labelEditingID = nil
+        let text = field.stringValue
+        field.delegate = nil
+        field.removeFromSuperview()
+        window?.makeFirstResponder(self)
+        needsDisplay = true
+        guard commit, case let .dimension(s, e, unit, old)? = store.model.object(id)?.geometry else { return }
+        var custom = DimensionStyle.normalizedCustomLabel(text)
+        // Typing the automatic value back keeps the label automatic.
+        if custom == unit.format(Measurement.length(from: s, to: e)) { custom = nil }
+        guard custom != DimensionStyle.normalizedCustomLabel(old) else { return }
+        store.perform(custom == nil ? "Reset Measure Label" : "Edit Measure Label") {
+            $0.updateObject(id) { $0.geometry = .dimension(start: s, end: e, unit: unit, customLabel: custom) }
+        }
+    }
+
     /// Commits the inline editor as one undo step (new, edited, or emptied text).
     func finishTextEditing() {
+        finishLabelEditing(commit: true)
         guard let tv = textEditor else { return }
         textEditor = nil
         let text = tv.string

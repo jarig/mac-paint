@@ -43,8 +43,9 @@ public enum ObjectGeometry: Codable, Hashable, Sendable {
     case square(origin: CGPoint, side: Double)
     case text(origin: CGPoint, string: String)
     case image(frame: CGRect, png: Data)
-    /// Measure-tool dimension line. Its label is computed from the length; the unit is fixed at creation.
-    case dimension(start: CGPoint, end: CGPoint, unit: MeasureUnit)
+    /// Measure-tool dimension line. Its label is computed from the length (unit fixed at creation)
+    /// unless the user typed a custom label.
+    case dimension(start: CGPoint, end: CGPoint, unit: MeasureUnit, customLabel: String? = nil)
 }
 
 public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
@@ -81,11 +82,11 @@ public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
             return CGRect(origin: origin, size: size)
         case let .image(frame, _):
             return frame
-        case let .dimension(start, end, unit):
+        case let .dimension(start, end, unit, custom):
             let line = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
                               width: abs(end.x - start.x), height: abs(end.y - start.y))
                 .insetBy(dx: -DimensionStyle.tick, dy: -DimensionStyle.tick)
-            return line.union(DimensionStyle.labelRect(start: start, end: end, unit: unit))
+            return line.union(DimensionStyle.labelRect(start: start, end: end, unit: unit, custom: custom))
         }
     }
 
@@ -96,9 +97,9 @@ public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
             return Geometry.distance(from: point, toSegment: start, end) <= style.lineWidth / 2 + tolerance
         case .square, .text, .image:
             return bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(point)
-        case let .dimension(start, end, unit):
+        case let .dimension(start, end, unit, custom):
             return Geometry.distance(from: point, toSegment: start, end) <= style.lineWidth / 2 + tolerance
-                || DimensionStyle.labelRect(start: start, end: end, unit: unit).insetBy(dx: -tolerance, dy: -tolerance).contains(point)
+                || DimensionStyle.labelRect(start: start, end: end, unit: unit, custom: custom).insetBy(dx: -tolerance, dy: -tolerance).contains(point)
         }
     }
 
@@ -113,10 +114,16 @@ public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
             copy.geometry = .text(origin: origin + d, string: string)
         case let .image(frame, png):
             copy.geometry = .image(frame: frame.offsetBy(dx: d.dx, dy: d.dy), png: png)
-        case let .dimension(start, end, unit):
-            copy.geometry = .dimension(start: start + d, end: end + d, unit: unit)
+        case let .dimension(start, end, unit, custom):
+            copy.geometry = .dimension(start: start + d, end: end + d, unit: unit, customLabel: custom)
         }
         return copy
+    }
+
+    /// Text shown on a dimension line (custom label or automatic length).
+    public var dimensionLabel: String? {
+        if case let .dimension(s, e, u, custom) = geometry { return DimensionStyle.label(start: s, end: e, unit: u, custom: custom) }
+        return nil
     }
 
     public var textString: String? {

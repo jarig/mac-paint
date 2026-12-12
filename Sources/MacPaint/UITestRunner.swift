@@ -114,6 +114,7 @@ final class UITestRunner {
     }
 
     private var menuFallbackNoted = false
+    private var customLabelID: UUID?
 
     /// Triggers a main-menu item by its key equivalent. When the app is frontmost this is exactly the
     /// keyboard-shortcut path; otherwise (macOS may refuse to activate an app launched from a background
@@ -428,7 +429,7 @@ final class UITestRunner {
 
     // 3. Rulers and measurement at different zoom/scroll; measure drags leave labelled dimension lines
     private var selectedDimension: (start: CGPoint, end: CGPoint, unit: MeasureUnit)? {
-        if case let .dimension(s, e, u)? = store.selectedObject?.geometry { return (s, e, u) }
+        if case let .dimension(s, e, u, _)? = store.selectedObject?.geometry { return (s, e, u) }
         return nil
     }
 
@@ -504,7 +505,7 @@ final class UITestRunner {
         await drag(from: CGPoint(x: 1000, y: 100), to: CGPoint(x: 1030, y: 140))
         check("cm: 30×40 labelled 5 cm", selectedDimension.map { DimensionStyle.label(start: $0.start, end: $0.end, unit: $0.unit) } == "5 cm")
         check("existing mm label unchanged after switching to cm",
-              mmDim.flatMap { store.model.object($0) }.map { if case .dimension(_, _, .mm) = $0.geometry { return true } else { return false } } ?? false)
+              mmDim.flatMap { store.model.object($0) }.map { if case .dimension(_, _, .mm, _) = $0.geometry { return true } else { return false } } ?? false)
         check("rulers and status use the chosen unit", store.unit.format(50) == "5 cm" && hr?.canvas?.store.unit == .cm)
         snapshot("06b-units.png")
         await menu("z", 6, .command, "Undo")
@@ -536,6 +537,7 @@ final class UITestRunner {
                   selectedDimension.map { $0.end == CGPoint(x: 470, y: 440) && $0.start.x == d.start.x + 20 } ?? false,
                   "\(String(describing: selectedDimension))")
         }
+        await customMeasureLabels(dimID)
         await key("m")
 
         // The temporary guide shown while dragging is not exported; the committed dimension is.
@@ -545,6 +547,73 @@ final class UITestRunner {
         let png = DocumentRenderer.exportPNG(store.model)!
         check("committed dimension line is exported", !isWhite(pixel(png, 950, 200)), "\(pixel(png, 950, 200))")
         await key("v")
+    }
+
+    private func labelCenter(_ id: UUID) -> CGPoint? {
+        guard case let .dimension(st, en, u, c)? = store.model.object(id)?.geometry else { return nil }
+        let box = DimensionStyle.labelRect(start: st, end: en, unit: u, custom: c)
+        return CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
+    }
+
+    private func typeIntoLabelEditor(_ text: String) async {
+        guard let field = canvas.labelEditor else { return }
+        await type(text)
+        if field.stringValue != text {
+            note("synthetic typing produced '\(field.stringValue)'; setting field text directly")
+            field.stringValue = text
+        }
+    }
+
+    /// Typed custom values replace the automatic length label; the line itself is unchanged.
+    private func customMeasureLabels(_ id: UUID) async {
+        let geometryBefore = store.model.object(id)?.geometry
+        let automatic = store.model.object(id)?.dimensionLabel
+        guard let center = labelCenter(id) else { return check("measure label located", false) }
+        await click(center, clicks: 2)
+        check("double-clicking a measure label opens an inline field", canvas.labelEditor != nil
+            && (window.firstResponder as? NSTextView)?.delegate === canvas.labelEditor)
+        check("…prefilled with the current label", canvas.labelEditor?.stringValue == automatic, "\(String(describing: canvas.labelEditor?.stringValue))")
+        await typeIntoLabelEditor("2.5 m")
+        await key("\r", 36)
+        check("Return commits the custom label", canvas.labelEditor == nil && store.model.object(id)?.dimensionLabel == "2.5 m",
+              "\(String(describing: store.model.object(id)?.dimensionLabel))")
+        if case let .dimension(s0, e0, _, _)? = geometryBefore, case let .dimension(s1, e1, _, _)? = store.model.object(id)?.geometry {
+            check("custom label leaves the line geometry unchanged", s0 == s1 && e0 == e1)
+        }
+        await menu("z", 6, .command, "Undo")
+        check("undo restores the automatic label", store.model.object(id)?.dimensionLabel == automatic)
+        await menu("Z", 6, [.command, .shift], "Redo")
+        check("redo re-applies the custom label", store.model.object(id)?.dimensionLabel == "2.5 m")
+
+        store.selectedObjectID = id
+        window.makeFirstResponder(canvas)
+        await key("\r", 36)
+        check("Return on a selected measure line opens the label field", canvas.labelEditor?.stringValue == "2.5 m")
+        await typeIntoLabelEditor("ignored")
+        await key("\u{1b}", 53)
+        check("Esc cancels label editing", canvas.labelEditor == nil && store.model.object(id)?.dimensionLabel == "2.5 m")
+
+        if case let .dimension(st, en, _, _)? = store.model.object(id)?.geometry {
+            await drag(from: st, to: CGPoint(x: st.x - 20, y: st.y))
+            check("custom label survives endpoint edits", store.model.object(id)?.dimensionLabel == "2.5 m")
+            await menu("z", 6, .command, "Undo")
+            _ = en
+        }
+
+        await key("m")
+        if let c = labelCenter(id) { await click(c, clicks: 2) }
+        check("Measure tool double-click also opens the label field", canvas.labelEditor != nil && store.measureGuide == nil)
+        await key("\u{7f}", 51) // Delete the selected text
+        check("label field emptied by Delete", canvas.labelEditor.map { ($0.currentEditor()?.string ?? $0.stringValue).isEmpty } ?? false)
+        await key("\r", 36)
+        check("clearing the value returns to the automatic length", store.model.object(id)?.dimensionLabel == automatic)
+        if let c = labelCenter(id) { await click(c, clicks: 2) }
+        await typeIntoLabelEditor("Wall A")
+        await click(CGPoint(x: 1150, y: 20))
+        check("clicking elsewhere commits the label", canvas.labelEditor == nil && store.model.object(id)?.dimensionLabel == "Wall A")
+        customLabelID = id
+        await key("v")
+        snapshot("06c-custom-label.png")
     }
 
     // 3b. Raster brushes
@@ -712,6 +781,7 @@ final class UITestRunner {
         check("reopened model identical (layers, IDs, geometry, styles, text, images)", store.model == saved)
         check("layer names/order/flags persisted", store.model.layers.map(\.name) == saved.layers.map(\.name))
         check("embedded image persisted", !objects("Image").isEmpty)
+        check("custom measure label persisted", customLabelID.flatMap { store.model.object($0)?.dimensionLabel } == "Wall A")
         snapshot("08-reopened.png")
 
         await key("v")

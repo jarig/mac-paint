@@ -196,7 +196,7 @@ private func line(_ a: CGPoint, _ b: CGPoint, width: Double = 1) -> PaintObject 
         let dim = PaintObject(geometry: .dimension(start: CGPoint(x: 10, y: 10), end: CGPoint(x: 40, y: 50), unit: model.measureUnit))
         model.addToActiveLayer(dim)
         model.measureUnit = .mm
-        guard case let .dimension(s, e, unit)? = model.object(dim.id)?.geometry else { Issue.record("missing"); return }
+        guard case let .dimension(s, e, unit, _)? = model.object(dim.id)?.geometry else { Issue.record("missing"); return }
         #expect(DimensionStyle.label(start: s, end: e, unit: unit) == "5 cm")
         // Label box sits beside the line and is hittable.
         let box = DimensionStyle.labelRect(start: s, end: e, unit: unit)
@@ -205,6 +205,31 @@ private func line(_ a: CGPoint, _ b: CGPoint, width: Double = 1) -> PaintObject 
 
         let restored = try PaintDocumentModel.decode(model.encoded())
         #expect(restored == model && restored.measureUnit == .mm)
+    }
+
+    @Test func customLabelOverridesAutomaticLength() throws {
+        let s = CGPoint(x: 10, y: 10), e = CGPoint(x: 40, y: 50)
+        #expect(DimensionStyle.label(start: s, end: e, unit: .mm, custom: " 2.5 m ") == "2.5 m")
+        #expect(DimensionStyle.label(start: s, end: e, unit: .mm, custom: "   ") == "50 mm")
+
+        var model = PaintDocumentModel()
+        let auto = PaintObject(geometry: .dimension(start: s, end: e, unit: .px))
+        let custom = PaintObject(geometry: .dimension(start: s + CGVector(dx: 0, dy: 100), end: e + CGVector(dx: 0, dy: 100),
+                                                      unit: .px, customLabel: "Kitchen wall 3.2 m"))
+        model.addToActiveLayer(auto)
+        model.addToActiveLayer(custom)
+        #expect(model.object(custom.id)?.dimensionLabel == "Kitchen wall 3.2 m")
+        // The wider custom label is hittable over its whole width.
+        let box = DimensionStyle.labelRect(start: s + CGVector(dx: 0, dy: 100), end: e + CGVector(dx: 0, dy: 100), unit: .px, custom: "Kitchen wall 3.2 m")
+        #expect(model.hitTest(CGPoint(x: box.maxX - 3, y: box.midY))?.objectID == custom.id)
+        // Moving keeps the custom label; documents written without it still decode as automatic.
+        #expect(model.object(custom.id)?.translated(by: CGVector(dx: 5, dy: 5)).dimensionLabel == "Kitchen wall 3.2 m")
+        let restored = try PaintDocumentModel.decode(model.encoded())
+        #expect(restored == model && restored.object(auto.id)?.dimensionLabel == "50 px")
+        // Automatic labels omit the key, so the round trip above also covers files saved before custom labels.
+        var autoOnly = PaintDocumentModel()
+        autoOnly.addToActiveLayer(auto)
+        #expect(!String(decoding: try autoOnly.encoded(), as: UTF8.self).contains("customLabel"))
     }
 
     @Test func version1DocumentsStillOpen() throws {

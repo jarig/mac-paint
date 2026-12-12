@@ -71,7 +71,7 @@ final class DocumentStore: ObservableObject {
     var displayedLength: Double? {
         if let live = lineDraft ?? measureGuide { return live.length }
         switch selectedObject?.geometry {
-        case let .line(s, e)?, let .dimension(s, e, _)?: return Measurement.length(from: s, to: e)
+        case let .line(s, e)?, let .dimension(s, e, _, _)?: return Measurement.length(from: s, to: e)
         default: return nil
         }
     }

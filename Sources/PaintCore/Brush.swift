@@ -39,13 +39,21 @@ public enum DimensionStyle {
     static let labelPadding = CGSize(width: 4, height: 2)
     static let labelOffset = 4.0
 
-    public static func label(start: CGPoint, end: CGPoint, unit: MeasureUnit) -> String {
-        unit.format(Measurement.length(from: start, to: end))
+    /// The custom label when one is set, otherwise the measured length in `unit`.
+    public static func label(start: CGPoint, end: CGPoint, unit: MeasureUnit, custom: String? = nil) -> String {
+        if let custom = normalizedCustomLabel(custom) { return custom }
+        return unit.format(Measurement.length(from: start, to: end))
+    }
+
+    /// Trimmed custom label, or nil when it is blank (meaning "automatic").
+    public static func normalizedCustomLabel(_ text: String?) -> String? {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// Label box centred beside the segment midpoint, on the upper/left side.
-    public static func labelRect(start: CGPoint, end: CGPoint, unit: MeasureUnit) -> CGRect {
-        let text = TextMetrics.size(of: label(start: start, end: end, unit: unit), fontSize: fontSize)
+    public static func labelRect(start: CGPoint, end: CGPoint, unit: MeasureUnit, custom: String? = nil) -> CGRect {
+        let text = TextMetrics.size(of: label(start: start, end: end, unit: unit, custom: custom), fontSize: fontSize)
         let size = CGSize(width: text.width + labelPadding.width * 2, height: text.height + labelPadding.height * 2)
         let mid = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
         let n = normal(start, end)
