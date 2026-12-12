@@ -55,6 +55,9 @@ scripts/build-app.sh            # builds "build/Mac Paint.app"
 open "build/Mac Paint.app"
 ```
 
+The app icon is drawn in code: `scripts/make-icon.sh` regenerates `Resources/AppIcon.icns` from
+`scripts/make-icon.swift`.
+
 ## Tests
 
 ```sh
