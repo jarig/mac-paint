@@ -8,7 +8,7 @@ status bar) and an AppKit `NSView` canvas (mouse tracking, drawing, rulers, inli
 - **Layers of objects and paint** – ordered layers hold editable objects (line, square, text, image,
   dimension) with stable IDs, plus a brush bitmap drawn beneath that layer's objects. Geometry is stored in
   document pixels, independent of zoom, scrolling and Retina scale.
-- **Tools** (toolbar, *Tools* menu, or single keys on the canvas):
+- **Tools** (icon toolbar with tooltips, *Tools* menu, or single keys on the canvas):
   Select `V`, Brush `B`, Line `L`, Square `S`, Text `T`, Measure `M`.
   - Brush: raster painting into the active layer with three brush types – **Pencil** (hard, thin),
     **Brush** (soft, wide) and **Pen** (calligraphy nib whose width follows the stroke direction).
@@ -19,6 +19,8 @@ status bar) and an AppKit `NSView` canvas (mouse tracking, drawing, rulers, inli
     (or click it with the Text tool) to edit it again.
   - Measure: drag shows a live segment and length; on release it becomes a dimension line with an
     automatic length label (saved, exported, movable, undoable). The label keeps the unit it was created in.
+  - Measure and plain lines stay editable: select one and drag an endpoint handle (`Shift` = 45°); the
+    label follows the new length. Drag the body to move it.
   - `Shift` constrains Line and Measure to 45° increments.
 - **Units** – `px` / `mm` / `cm` toolbar switch for rulers, live lengths and new dimension labels.
   mm/cm are label units with a fixed scale (1 px = 1 mm, 10 px = 1 cm), not tied to DPI.
@@ -28,6 +30,8 @@ status bar) and an AppKit `NSView` canvas (mouse tracking, drawing, rulers, inli
   fresh identities on the active layer. Bitmaps from other apps (e.g. screenshots) paste as image objects
   at their pixel size.
 - **Rulers** – horizontal and vertical pixel rulers aligned to the document origin at every zoom/scroll.
+- **Zoom** – windows open zoomed to fit the whole canvas (no scroll bars); `⌘=`/`⌘-`, `⌘0` actual size,
+  `⌘9` zoom to fit.
 - **Layers** – panel and *Layer* menu: new (`⇧⌘N`), rename (double-click the name or *Rename Layer…*),
   reorder (drag, arrows, `⌘[` / `⌘]`), hide (`⇧⌘H`), lock (`⇧⌘L`), delete. Drawing and pasting go to the
   active layer and are refused when it is hidden or locked. Hit testing follows paint order and skips
