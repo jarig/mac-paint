@@ -816,6 +816,17 @@ final class UITestRunner {
             check("export draws square stroke", !isWhite(pixel(png, 220, 260)))
             check("export includes brush paint", !isWhite(pixel(png, 930, 695)), "\(pixel(png, 930, 695))")
             check("export includes dimension lines", !isWhite(pixel(png, 950, 200)))
+            func cornerIsOrange(_ object: PaintObject?) -> Bool {
+                guard case let .dimension(st, en, u, c)? = object?.geometry else { return false }
+                let box = DimensionStyle.labelRect(start: st, end: en, unit: u, custom: c)
+                let p = pixel(png, Int(box.maxX) - 2, Int(box.minY) + 1)
+                return p.r > 200 && p.g > 90 && p.g < 170 && p.b < 60
+            }
+            check("manually entered measure label shows the orange marker", cornerIsOrange(customLabelID.flatMap { store.model.object($0) }))
+            check("automatic measure labels have no marker",
+                  !objects("Dimension").filter { obj in
+                      if case .dimension(_, _, _, nil) = obj.geometry { return true } else { return false }
+                  }.contains { cornerIsOrange($0) })
         }
         // …and with a temporary measure guide on screen.
         await key("m")

@@ -117,6 +117,21 @@ public enum DocumentRenderer {
         ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.85))
         ctx.addPath(CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil))
         ctx.fillPath()
+        if DimensionStyle.normalizedCustomLabel(custom) != nil {
+            // Manually entered value: orange outline plus a corner tab.
+            let marker = DimensionStyle.customMarkerColor.cgColor
+            ctx.setStrokeColor(marker)
+            ctx.setLineWidth(0.75)
+            ctx.addPath(CGPath(roundedRect: box.insetBy(dx: 0.375, dy: 0.375), cornerWidth: 3, cornerHeight: 3, transform: nil))
+            ctx.strokePath()
+            let m = DimensionStyle.customMarkerSize
+            ctx.setFillColor(marker)
+            ctx.move(to: CGPoint(x: box.maxX - m, y: box.minY))
+            ctx.addLine(to: CGPoint(x: box.maxX, y: box.minY))
+            ctx.addLine(to: CGPoint(x: box.maxX, y: box.minY + m))
+            ctx.closePath()
+            ctx.fillPath()
+        }
         var labelStyle = style
         labelStyle.fontSize = DimensionStyle.fontSize
         let origin = CGPoint(x: box.minX + DimensionStyle.labelPadding.width, y: box.minY + DimensionStyle.labelPadding.height)

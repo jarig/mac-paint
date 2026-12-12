@@ -232,6 +232,27 @@ private func line(_ a: CGPoint, _ b: CGPoint, width: Double = 1) -> PaintObject 
         #expect(!String(decoding: try autoOnly.encoded(), as: UTF8.self).contains("customLabel"))
     }
 
+    @Test func customLabelsCarryAMarker() {
+        let s = CGPoint(x: 20, y: 60), e = CGPoint(x: 80, y: 60)
+        func cornerPixel(_ custom: String?) -> [UInt8] {
+            let box = DimensionStyle.labelRect(start: s, end: e, unit: .px, custom: custom)
+            let obj = PaintObject(geometry: .dimension(start: s, end: e, unit: .px, customLabel: custom))
+            let img = DocumentRenderer.makeImage(width: 100, height: 100, opaqueBackground: true) { DocumentRenderer.draw(obj, in: $0) }!
+            var px = [UInt8](repeating: 0, count: 4)
+            let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            let x = Int(box.maxX) - 2, y = Int(box.minY) + 1
+            ctx.draw(img, in: CGRect(x: -x, y: -(99 - y), width: 100, height: 100))
+            return Array(px[0..<3])
+        }
+        let marked = cornerPixel("60 px")
+        #expect(marked[0] > 200 && marked[1] > 90 && marked[1] < 170 && marked[2] < 60, "\(marked)")
+        #expect(cornerPixel(nil)[2] > 200, "automatic label has no marker")
+        let widened = DimensionStyle.labelRect(start: s, end: e, unit: .px, custom: "60 px").width
+            - DimensionStyle.labelRect(start: s, end: e, unit: .px).width
+        #expect(abs(widened - DimensionStyle.customMarkerSize) < 1e-9, "label box makes room for the marker")
+    }
+
     @Test func version1DocumentsStillOpen() throws {
         var json = try JSONSerialization.jsonObject(with: PaintDocumentModel().encoded()) as! [String: Any]
         json["formatVersion"] = 1

@@ -38,6 +38,9 @@ public enum DimensionStyle {
     public static let fontSize = 13.0
     static let labelPadding = CGSize(width: 4, height: 2)
     static let labelOffset = 4.0
+    /// Corner tab marking a manually entered label.
+    public static let customMarkerSize = 6.0
+    public static let customMarkerColor = RGBAColor(red: 1, green: 0.5, blue: 0)
 
     /// The custom label when one is set, otherwise the measured length in `unit`.
     public static func label(start: CGPoint, end: CGPoint, unit: MeasureUnit, custom: String? = nil) -> String {
@@ -54,7 +57,8 @@ public enum DimensionStyle {
     /// Label box centred beside the segment midpoint, on the upper/left side.
     public static func labelRect(start: CGPoint, end: CGPoint, unit: MeasureUnit, custom: String? = nil) -> CGRect {
         let text = TextMetrics.size(of: label(start: start, end: end, unit: unit, custom: custom), fontSize: fontSize)
-        let size = CGSize(width: text.width + labelPadding.width * 2, height: text.height + labelPadding.height * 2)
+        let marker = normalizedCustomLabel(custom) == nil ? 0 : customMarkerSize
+        let size = CGSize(width: text.width + labelPadding.width * 2 + marker, height: text.height + labelPadding.height * 2)
         let mid = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
         let n = normal(start, end)
         // Push the box out along the normal until it clears the line.

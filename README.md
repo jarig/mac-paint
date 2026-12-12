@@ -24,6 +24,7 @@ status bar) and an AppKit `NSView` canvas (mouse tracking, drawing, rulers, inli
   - Custom measure values: double-click a measure line or its label (or select it and press `Return`) and
     type any value, e.g. `2.5 m`. `Return` or clicking elsewhere commits, `Esc` cancels. The line keeps its
     drawn size; clearing the field (or typing the automatic value) restores the automatic length.
+    Manually entered labels are marked with an orange outline and corner tab (on screen and in exports).
   - `Shift` constrains Line and Measure to 45° increments.
 - **Units** – `px` / `mm` / `cm` toolbar switch for rulers, live lengths and new dimension labels.
   mm/cm are label units with a fixed scale (1 px = 1 mm, 10 px = 1 cm), not tied to DPI.
