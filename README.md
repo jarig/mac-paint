@@ -26,8 +26,11 @@ status bar) and an AppKit `NSView` canvas (mouse tracking, drawing, rulers, inli
     drawn size; clearing the field (or typing the automatic value) restores the automatic length.
     Manually entered labels are marked with an orange outline and corner tab (on screen and in exports).
   - `Shift` constrains Line and Measure to 45° increments.
-- **Units** – `px` / `mm` / `cm` toolbar switch for rulers, live lengths and new dimension labels.
-  mm/cm are label units with a fixed scale (1 px = 1 mm, 10 px = 1 cm), not tied to DPI.
+- **Units and scale** – `px` / `mm` / `cm` toolbar switch for rulers, live lengths and new dimension labels.
+  For mm/cm a *1 px = …* field sets the drawing scale (default 1 px = 1 mm), e.g. `0.5 cm` for a plan at
+  1 px = 5 mm. Rulers, the status bar, live lengths and every automatic measure label follow the scale
+  (custom labels are kept); it is saved with the document and undoable. px always shows raw pixels; scale
+  is not tied to DPI.
 - **Selection** – click selects the topmost visible, unlocked object (thin lines have a small tolerance);
   drag to move, arrow keys nudge (`Shift` = 10 px), `Delete` removes.
 - **Clipboard** – `⌘C`/`⌘X` write native editable data plus a PNG/TIFF fallback; `⌘V` pastes copies with
@@ -41,7 +44,7 @@ status bar) and an AppKit `NSView` canvas (mouse tracking, drawing, rulers, inli
   active layer and are refused when it is hidden or locked. Hit testing follows paint order and skips
   hidden and locked layers.
 - **Documents** – native `.macpaint` file (JSON: layers, object IDs, geometry, styles, text, embedded PNG
-  images and layer paint, unit). Older documents still open. One undo step per completed edit/drag, with redo. *File ▸ Export PNG…* (`⇧⌘E`) writes visible
+  images and layer paint, unit, scale). Older documents still open. One undo step per completed edit/drag, with redo. *File ▸ Export PNG…* (`⇧⌘E`) writes visible
   layers only, without guides or selection handles, and leaves the document editable.
 
 Out of scope: DPI-based physical units, eraser/pixel retouching.
@@ -69,6 +72,6 @@ scripts/ui-test.sh              # launches the real app and runs the scripted en
 `scripts/ui-test.sh` starts the app with `--ui-test <dir>`; `Sources/MacPaint/UITestRunner.swift` then drives
 the real document window with synthetic mouse/keyboard events and menu shortcuts (drawing, text editing, the
 copy → paste twice → move → reselect workflow, external image paste, measurement and dimension labels at
-100%/200%/scrolled and in px/mm/cm, all three brushes, layers, save/close/reopen, export). It writes `report.txt` and window snapshots to the output directory
+100%/200%/scrolled, in px/mm/cm and at a custom scale, all three brushes, layers, save/close/reopen, export). It writes `report.txt` and window snapshots to the output directory
 (default `build/ui-test`) and exits non-zero on failure. It uses the general pasteboard during the run and
 restores its previous contents afterwards. XCUITest is not used because it requires a full Xcode install.

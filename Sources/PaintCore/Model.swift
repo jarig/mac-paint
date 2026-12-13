@@ -44,8 +44,9 @@ public enum ObjectGeometry: Codable, Hashable, Sendable {
     case text(origin: CGPoint, string: String)
     case image(frame: CGRect, png: Data)
     /// Measure-tool dimension line. Its label is computed from the length (unit fixed at creation)
-    /// unless the user typed a custom label.
-    case dimension(start: CGPoint, end: CGPoint, unit: MeasureUnit, customLabel: String? = nil)
+    /// unless the user typed a custom label. `mmPerPixel` mirrors the document's measure scale
+    /// (nil = 1) so the label follows scale changes; the document keeps it in sync.
+    case dimension(start: CGPoint, end: CGPoint, unit: MeasureUnit, customLabel: String? = nil, mmPerPixel: Double? = nil)
 }
 
 public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
@@ -82,11 +83,11 @@ public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
             return CGRect(origin: origin, size: size)
         case let .image(frame, _):
             return frame
-        case let .dimension(start, end, unit, custom):
+        case let .dimension(start, end, unit, custom, scale):
             let line = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
                               width: abs(end.x - start.x), height: abs(end.y - start.y))
                 .insetBy(dx: -DimensionStyle.tick, dy: -DimensionStyle.tick)
-            return line.union(DimensionStyle.labelRect(start: start, end: end, unit: unit, custom: custom))
+            return line.union(DimensionStyle.labelRect(start: start, end: end, unit: unit, custom: custom, mmPerPixel: scale ?? 1))
         }
     }
 
@@ -97,9 +98,9 @@ public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
             return Geometry.distance(from: point, toSegment: start, end) <= style.lineWidth / 2 + tolerance
         case .square, .text, .image:
             return bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(point)
-        case let .dimension(start, end, unit, custom):
+        case let .dimension(start, end, unit, custom, scale):
             return Geometry.distance(from: point, toSegment: start, end) <= style.lineWidth / 2 + tolerance
-                || DimensionStyle.labelRect(start: start, end: end, unit: unit, custom: custom).insetBy(dx: -tolerance, dy: -tolerance).contains(point)
+                || DimensionStyle.labelRect(start: start, end: end, unit: unit, custom: custom, mmPerPixel: scale ?? 1).insetBy(dx: -tolerance, dy: -tolerance).contains(point)
         }
     }
 
@@ -114,16 +115,26 @@ public struct PaintObject: Codable, Hashable, Identifiable, Sendable {
             copy.geometry = .text(origin: origin + d, string: string)
         case let .image(frame, png):
             copy.geometry = .image(frame: frame.offsetBy(dx: d.dx, dy: d.dy), png: png)
-        case let .dimension(start, end, unit, custom):
-            copy.geometry = .dimension(start: start + d, end: end + d, unit: unit, customLabel: custom)
+        case let .dimension(start, end, unit, custom, scale):
+            copy.geometry = .dimension(start: start + d, end: end + d, unit: unit, customLabel: custom, mmPerPixel: scale)
         }
         return copy
     }
 
     /// Text shown on a dimension line (custom label or automatic length).
     public var dimensionLabel: String? {
-        if case let .dimension(s, e, u, custom) = geometry { return DimensionStyle.label(start: s, end: e, unit: u, custom: custom) }
+        if case let .dimension(s, e, u, custom, scale) = geometry {
+            return DimensionStyle.label(start: s, end: e, unit: u, custom: custom, mmPerPixel: scale ?? 1)
+        }
         return nil
+    }
+
+    /// Copy whose dimension label uses `mmPerPixel` (other kinds are returned unchanged).
+    public func withMeasureScale(_ mmPerPixel: Double) -> PaintObject {
+        guard case let .dimension(s, e, u, custom, _) = geometry else { return self }
+        var copy = self
+        copy.geometry = .dimension(start: s, end: e, unit: u, customLabel: custom, mmPerPixel: mmPerPixel == 1 ? nil : mmPerPixel)
+        return copy
     }
 
     public var textString: String? {
@@ -172,6 +183,8 @@ public struct PaintDocumentModel: Codable, Equatable, Sendable {
     public var activeLayerID: UUID
     /// Unit for rulers, live lengths and new dimension labels.
     public var measureUnit: MeasureUnit
+    /// Millimetres per document pixel for mm/cm values on rulers, live lengths and every automatic dimension label.
+    public var measureScale: Double { didSet { if measureScale != oldValue { syncDimensionScale() } } }
 
     public init(canvasWidth: Double = 1200, canvasHeight: Double = 800) {
         let layer = Layer(name: "Layer 1")
@@ -181,10 +194,11 @@ public struct PaintDocumentModel: Codable, Equatable, Sendable {
         self.layers = [layer]
         self.activeLayerID = layer.id
         self.measureUnit = .px
+        self.measureScale = 1
     }
 
     private enum CodingKeys: String, CodingKey {
-        case formatVersion, canvasWidth, canvasHeight, layers, activeLayerID, measureUnit
+        case formatVersion, canvasWidth, canvasHeight, layers, activeLayerID, measureUnit, measureScale
     }
 
     public init(from decoder: Decoder) throws {
@@ -195,6 +209,27 @@ public struct PaintDocumentModel: Codable, Equatable, Sendable {
         layers = try c.decode([Layer].self, forKey: .layers)
         activeLayerID = try c.decode(UUID.self, forKey: .activeLayerID)
         measureUnit = try c.decodeIfPresent(MeasureUnit.self, forKey: .measureUnit) ?? .px
+        let scale = try c.decodeIfPresent(Double.self, forKey: .measureScale) ?? 1
+        measureScale = scale.isFinite && scale > 0 ? scale : 1
+        syncDimensionScale()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(formatVersion, forKey: .formatVersion)
+        try c.encode(canvasWidth, forKey: .canvasWidth)
+        try c.encode(canvasHeight, forKey: .canvasHeight)
+        try c.encode(layers, forKey: .layers)
+        try c.encode(activeLayerID, forKey: .activeLayerID)
+        try c.encode(measureUnit, forKey: .measureUnit)
+        if measureScale != 1 { try c.encode(measureScale, forKey: .measureScale) }
+    }
+
+    /// Makes every dimension label use the document scale.
+    private mutating func syncDimensionScale() {
+        for li in layers.indices {
+            for oi in layers[li].objects.indices { layers[li].objects[oi] = layers[li].objects[oi].withMeasureScale(measureScale) }
+        }
     }
 
     public var canvasSize: CGSize { CGSize(width: canvasWidth, height: canvasHeight) }
@@ -242,7 +277,7 @@ public struct PaintDocumentModel: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func addToActiveLayer(_ object: PaintObject) -> Bool {
         guard let li = activeLayerIndex, layers[li].isEditable else { return false }
-        layers[li].objects.append(object)
+        layers[li].objects.append(object.withMeasureScale(measureScale))
         return true
     }
 
@@ -273,7 +308,7 @@ public struct PaintDocumentModel: Codable, Equatable, Sendable {
     /// Returns the new IDs, or nil when the active layer cannot be edited.
     public mutating func paste(_ payload: ClipboardPayload, offset: CGVector) -> [UUID]? {
         guard canEditActiveLayer, let li = activeLayerIndex else { return nil }
-        let fresh = payload.instantiate(offset: offset)
+        let fresh = payload.instantiate(offset: offset).map { $0.withMeasureScale(measureScale) }
         layers[li].objects.append(contentsOf: fresh)
         return fresh.map(\.id)
     }

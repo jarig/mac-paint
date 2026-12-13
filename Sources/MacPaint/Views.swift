@@ -90,8 +90,23 @@ struct ToolbarView: View {
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
-                .help("Units for rulers and new measurements (1 px = 1 mm)")
+                .help("Units for rulers and new measurements")
                 .accessibilityIdentifier("toolbar.units")
+
+                if let mmPerUnit = store.unit.millimetres {
+                    HStack(spacing: 4) {
+                        Text("1 px =")
+                        TextField("Scale", value: Binding(get: { store.scale / mmPerUnit },
+                                                          set: { store.setScale($0 * mmPerUnit) }),
+                                  format: .number.precision(.significantDigits(1...6)))
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 64)
+                            .accessibilityIdentifier("toolbar.scale")
+                        Text(store.unit.rawValue)
+                    }
+                    .help("Scale for rulers and measure labels: how many \(store.unit.rawValue) one canvas pixel represents")
+                }
 
                 Button { store.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
                     .help("Zoom Out (⌘-)")
@@ -273,12 +288,12 @@ struct StatusBar: View {
     var body: some View {
         HStack(spacing: 16) {
             if let p = store.cursorDocPoint {
-                Text("\(store.unit.formatValue(p.x)), \(store.unit.formatValue(p.y)) \(store.unit.rawValue)").monospacedDigit()
+                Text("\(store.formatValue(p.x)), \(store.formatValue(p.y)) \(store.unit.rawValue)").monospacedDigit()
             } else {
                 Text("—")
             }
             if let length = store.displayedLength {
-                Text("Length: \(store.unit.format(length))")
+                Text("Length: \(store.format(length))")
                     .monospacedDigit()
                     .accessibilityIdentifier("status.length")
                     .testAnchor("status.length")

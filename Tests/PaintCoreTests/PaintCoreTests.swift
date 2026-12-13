@@ -196,7 +196,7 @@ private func line(_ a: CGPoint, _ b: CGPoint, width: Double = 1) -> PaintObject 
         let dim = PaintObject(geometry: .dimension(start: CGPoint(x: 10, y: 10), end: CGPoint(x: 40, y: 50), unit: model.measureUnit))
         model.addToActiveLayer(dim)
         model.measureUnit = .mm
-        guard case let .dimension(s, e, unit, _)? = model.object(dim.id)?.geometry else { Issue.record("missing"); return }
+        guard case let .dimension(s, e, unit, _, _)? = model.object(dim.id)?.geometry else { Issue.record("missing"); return }
         #expect(DimensionStyle.label(start: s, end: e, unit: unit) == "5 cm")
         // Label box sits beside the line and is hittable.
         let box = DimensionStyle.labelRect(start: s, end: e, unit: unit)
@@ -205,6 +205,33 @@ private func line(_ a: CGPoint, _ b: CGPoint, width: Double = 1) -> PaintObject 
 
         let restored = try PaintDocumentModel.decode(model.encoded())
         #expect(restored == model && restored.measureUnit == .mm)
+    }
+
+    @Test func scaleChangesPhysicalUnitsOnly() {
+        #expect(MeasureUnit.px.format(50, mmPerPixel: 10) == "50 px")
+        #expect(MeasureUnit.mm.format(50, mmPerPixel: 10) == "500 mm")
+        #expect(MeasureUnit.cm.format(50, mmPerPixel: 2.5) == "12.5 cm")
+    }
+
+    @Test func dimensionLabelsFollowDocumentScale() throws {
+        let s = CGPoint(x: 10, y: 10), e = CGPoint(x: 40, y: 50)
+        var model = PaintDocumentModel()
+        let dim = PaintObject(geometry: .dimension(start: s, end: e, unit: .mm))
+        model.addToActiveLayer(dim)
+        model.measureScale = 10
+        #expect(model.object(dim.id)?.dimensionLabel == "500 mm")
+        // Pasted dimensions (e.g. from a document at another scale) adopt this document's scale.
+        let foreign = PaintObject(geometry: .dimension(start: s, end: e, unit: .cm, mmPerPixel: 1))
+        let pasted = try #require(model.paste(ClipboardPayload(objects: [foreign]), offset: .zero)?.first)
+        #expect(model.object(pasted)?.dimensionLabel == "50 cm")
+
+        let restored = try PaintDocumentModel.decode(model.encoded())
+        #expect(restored == model && restored.measureScale == 10)
+        model.measureScale = 1
+        #expect(model.object(dim.id)?.dimensionLabel == "50 mm")
+        // The default scale is not written, so files stay as before.
+        #expect(!String(decoding: try model.encoded(), as: UTF8.self).contains("mmPerPixel"))
+        #expect(!String(decoding: try model.encoded(), as: UTF8.self).contains("measureScale"))
     }
 
     @Test func customLabelOverridesAutomaticLength() throws {
