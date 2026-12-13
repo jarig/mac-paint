@@ -128,7 +128,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, NSMenuI
         let accent = NSColor.controlAccentColor
         let handles: [CGPoint]
         switch object.geometry {
-        case let .line(start, end), let .dimension(start, end, _, _):
+        case let .line(start, end), let .dimension(start, end, _, _, _):
             handles = [start, end]
         default:
             let b = object.bounds
@@ -167,7 +167,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, NSMenuI
     }
 
     private func drawLengthLabel(_ guide: MeasureGuide) {
-        let text = store.unit.format(guide.length) as NSString
+        let text = store.format(guide.length) as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
             .foregroundColor: NSColor.white,
@@ -363,7 +363,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, NSMenuI
 
     static func endpoints(of object: PaintObject?) -> (CGPoint, CGPoint)? {
         switch object?.geometry {
-        case let .line(s, e)?, let .dimension(s, e, _, _)?: return (s, e)
+        case let .line(s, e)?, let .dimension(s, e, _, _, _)?: return (s, e)
         default: return nil
         }
     }
@@ -372,8 +372,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, NSMenuI
         switch object.geometry {
         case let .line(s, e):
             object.geometry = .line(start: index == 0 ? p : s, end: index == 1 ? p : e)
-        case let .dimension(s, e, unit, custom):
-            object.geometry = .dimension(start: index == 0 ? p : s, end: index == 1 ? p : e, unit: unit, customLabel: custom)
+        case let .dimension(s, e, unit, custom, scale):
+            object.geometry = .dimension(start: index == 0 ? p : s, end: index == 1 ? p : e, unit: unit, customLabel: custom, mmPerPixel: scale)
         default:
             break
         }
@@ -543,15 +543,15 @@ final class CanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, NSMenuI
 
     /// Shows a field over the label; Return commits, Esc cancels, an empty value restores the automatic length.
     func beginLabelEditing(_ object: PaintObject) {
-        guard case let .dimension(s, e, unit, custom) = object.geometry,
+        guard case let .dimension(s, e, unit, custom, scale) = object.geometry,
               store.model.layerContaining(object.id)?.isEditable == true else { return }
-        let box = DimensionStyle.labelRect(start: s, end: e, unit: unit, custom: custom)
+        let box = DimensionStyle.labelRect(start: s, end: e, unit: unit, custom: custom, mmPerPixel: scale ?? 1)
         let width = max(box.width * zoom + 24, 90)
         let height = DimensionStyle.fontSize * zoom + 10
         let field = NSTextField(string: object.dimensionLabel ?? "")
         field.frame = NSRect(x: box.midX * zoom - width / 2, y: box.midY * zoom - height / 2, width: width, height: height)
         field.font = NSFont(name: TextMetrics.fontName, size: DimensionStyle.fontSize * zoom)
-        field.placeholderString = unit.format(Measurement.length(from: s, to: e))
+        field.placeholderString = unit.format(Measurement.length(from: s, to: e), mmPerPixel: scale ?? 1)
         field.alignment = .center
         field.delegate = self
         field.setAccessibilityIdentifier("canvas.labelEditor")
@@ -588,13 +588,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSTextFieldDelegate, NSMenuI
         field.removeFromSuperview()
         window?.makeFirstResponder(self)
         needsDisplay = true
-        guard commit, case let .dimension(s, e, unit, old)? = store.model.object(id)?.geometry else { return }
+        guard commit, case let .dimension(s, e, unit, old, scale)? = store.model.object(id)?.geometry else { return }
         var custom = DimensionStyle.normalizedCustomLabel(text)
         // Typing the automatic value back keeps the label automatic.
-        if custom == unit.format(Measurement.length(from: s, to: e)) { custom = nil }
+        if custom == unit.format(Measurement.length(from: s, to: e), mmPerPixel: scale ?? 1) { custom = nil }
         guard custom != DimensionStyle.normalizedCustomLabel(old) else { return }
         store.perform(custom == nil ? "Reset Measure Label" : "Edit Measure Label") {
-            $0.updateObject(id) { $0.geometry = .dimension(start: s, end: e, unit: unit, customLabel: custom) }
+            $0.updateObject(id) { $0.geometry = .dimension(start: s, end: e, unit: unit, customLabel: custom, mmPerPixel: scale) }
         }
     }
 
@@ -673,27 +673,34 @@ final class RulerView: NSView {
         let length = orientation == .horizontal ? bounds.width : bounds.height
         let docStart = docValue(atRulerPosition: 0)
         let docEnd = docValue(atRulerPosition: length)
-        let steps: [CGFloat] = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000]
-        let major = steps.first { $0 * zoom >= 60 } ?? 5000
-        let minor = steps.last { $0 < major && $0 * zoom >= 6 && major.truncatingRemainder(dividingBy: $0) == 0 } ?? major
+        // Ticks are chosen in the displayed unit (after scale) so labels stay round numbers.
+        let unitsPerPixel = canvas.store.unit.value(fromPixels: 1, mmPerPixel: canvas.store.scale)
+        let screenPerUnit = zoom / unitsPerPixel
+        let ticks = Self.tickSteps(screenPerUnit: screenPerUnit)
+        let ratio = Int((ticks.major / ticks.minor).rounded())
+        let decimals = max(0, Int((-log10(ticks.major)).rounded(.up)))
         let thickness = orientation == .horizontal ? bounds.height : bounds.width
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular),
                                                     .foregroundColor: NSColor.secondaryLabelColor]
         NSColor.secondaryLabelColor.setFill()
-        var v = (max(0, docStart) / minor).rounded(.down) * minor
         let limit = min(docEnd, max(canvas.store.model.canvasWidth, canvas.store.model.canvasHeight))
-        while v <= limit {
+        var i = Int((max(0, docStart) * unitsPerPixel / ticks.minor).rounded(.down))
+        while true {
+            let value = Double(i) * ticks.minor
+            let v = value / unitsPerPixel
+            guard v <= limit else { break }
             let pos = position(ofDoc: v).rounded() + 0.5
-            let isMajor = v.truncatingRemainder(dividingBy: major) == 0
+            let isMajor = i % ratio == 0
             let tick = isMajor ? thickness * 0.6 : thickness * 0.25
+            let label = MeasureUnit.formatNumber(value, decimals: decimals) as NSString
             if orientation == .horizontal {
                 NSRect(x: pos - 0.5, y: thickness - tick, width: 1, height: tick).fill()
-                if isMajor { (canvas.store.unit.formatValue(v) as NSString).draw(at: NSPoint(x: pos + 2, y: 1), withAttributes: attrs) }
+                if isMajor { label.draw(at: NSPoint(x: pos + 2, y: 1), withAttributes: attrs) }
             } else {
                 NSRect(x: thickness - tick, y: pos - 0.5, width: tick, height: 1).fill()
-                if isMajor { (canvas.store.unit.formatValue(v) as NSString).draw(at: NSPoint(x: 1, y: pos + 1), withAttributes: attrs) }
+                if isMajor { label.draw(at: NSPoint(x: 1, y: pos + 1), withAttributes: attrs) }
             }
-            v += minor
+            i += 1
         }
         if let cursor = canvas.store.cursorDocPoint {
             let pos = position(ofDoc: orientation == .horizontal ? cursor.x : cursor.y)
@@ -704,6 +711,17 @@ final class RulerView: NSView {
                 NSRect(x: 0, y: pos - 0.5, width: thickness, height: 1).fill()
             }
         }
+    }
+
+    /// Round 1-2-5 steps (in display units) with labelled majors ≥ 60 pt apart and minors ≥ 6 pt that divide them.
+    static func tickSteps(screenPerUnit: Double) -> (major: Double, minor: Double) {
+        let steps = (-4...7).flatMap { e in [1.0, 2, 5].map { $0 * pow(10, Double(e)) } }
+        let major = steps.first { $0 * screenPerUnit >= 60 } ?? steps.last!
+        let minor = steps.last { s in
+            let r = major / s
+            return s < major && s * screenPerUnit >= 6 && abs(r - r.rounded()) < 1e-6
+        } ?? major
+        return (major, minor)
     }
 
     func docValue(atRulerPosition pos: CGFloat) -> CGFloat {

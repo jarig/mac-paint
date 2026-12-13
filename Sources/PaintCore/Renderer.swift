@@ -93,12 +93,12 @@ public enum DocumentRenderer {
         case let .image(frame, png):
             guard let image = cgImage(for: object.id, png: png) else { return }
             drawFlipped(image, in: frame, ctx: ctx)
-        case let .dimension(start, end, unit, custom):
-            drawDimension(start: start, end: end, unit: unit, custom: custom, style: style, in: ctx)
+        case let .dimension(start, end, unit, custom, scale):
+            drawDimension(start: start, end: end, unit: unit, custom: custom, mmPerPixel: scale ?? 1, style: style, in: ctx)
         }
     }
 
-    private static func drawDimension(start: CGPoint, end: CGPoint, unit: MeasureUnit, custom: String?, style: ObjectStyle, in ctx: CGContext) {
+    private static func drawDimension(start: CGPoint, end: CGPoint, unit: MeasureUnit, custom: String?, mmPerPixel: Double, style: ObjectStyle, in ctx: CGContext) {
         let color = style.strokeColor.cgColor
         ctx.setStrokeColor(color)
         ctx.setLineWidth(max(1, style.lineWidth / 2))
@@ -113,7 +113,7 @@ public enum DocumentRenderer {
         }
         ctx.strokePath()
 
-        let box = DimensionStyle.labelRect(start: start, end: end, unit: unit, custom: custom)
+        let box = DimensionStyle.labelRect(start: start, end: end, unit: unit, custom: custom, mmPerPixel: mmPerPixel)
         ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.85))
         ctx.addPath(CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil))
         ctx.fillPath()
@@ -135,7 +135,7 @@ public enum DocumentRenderer {
         var labelStyle = style
         labelStyle.fontSize = DimensionStyle.fontSize
         let origin = CGPoint(x: box.minX + DimensionStyle.labelPadding.width, y: box.minY + DimensionStyle.labelPadding.height)
-        draw(PaintObject(geometry: .text(origin: origin, string: DimensionStyle.label(start: start, end: end, unit: unit, custom: custom)), style: labelStyle), in: ctx)
+        draw(PaintObject(geometry: .text(origin: origin, string: DimensionStyle.label(start: start, end: end, unit: unit, custom: custom, mmPerPixel: mmPerPixel)), style: labelStyle), in: ctx)
     }
 
     static func cgImage(for id: UUID, png: Data) -> CGImage? {

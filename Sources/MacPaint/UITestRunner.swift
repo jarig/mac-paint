@@ -429,7 +429,7 @@ final class UITestRunner {
 
     // 3. Rulers and measurement at different zoom/scroll; measure drags leave labelled dimension lines
     private var selectedDimension: (start: CGPoint, end: CGPoint, unit: MeasureUnit)? {
-        if case let .dimension(s, e, u, _)? = store.selectedObject?.geometry { return (s, e, u) }
+        if case let .dimension(s, e, u, _, _)? = store.selectedObject?.geometry { return (s, e, u) }
         return nil
     }
 
@@ -505,8 +505,20 @@ final class UITestRunner {
         await drag(from: CGPoint(x: 1000, y: 100), to: CGPoint(x: 1030, y: 140))
         check("cm: 30×40 labelled 5 cm", selectedDimension.map { DimensionStyle.label(start: $0.start, end: $0.end, unit: $0.unit) } == "5 cm")
         check("existing mm label unchanged after switching to cm",
-              mmDim.flatMap { store.model.object($0) }.map { if case .dimension(_, _, .mm, _) = $0.geometry { return true } else { return false } } ?? false)
-        check("rulers and status use the chosen unit", store.unit.format(50) == "5 cm" && hr?.canvas?.store.unit == .cm)
+              mmDim.flatMap { store.model.object($0) }.map { if case .dimension(_, _, .mm, _, _) = $0.geometry { return true } else { return false } } ?? false)
+        check("rulers and status use the chosen unit", store.format(50) == "5 cm" && hr?.canvas?.store.unit == .cm)
+        // Scale: existing automatic labels, rulers and status follow it; one undo step.
+        store.setScale(2)
+        await pause()
+        check("scale 1 px = 2 mm relabels existing measure lines",
+              mmDim.flatMap { store.model.object($0)?.dimensionLabel } == "100 mm" && store.selectedObject?.dimensionLabel == "10 cm",
+              "\(String(describing: mmDim.flatMap { store.model.object($0)?.dimensionLabel }))")
+        check("status uses the scale", store.format(50) == "10 cm")
+        let steps = RulerView.tickSteps(screenPerUnit: store.zoom / store.unit.value(fromPixels: 1, mmPerPixel: store.scale))
+        check("ruler steps stay round at the new scale", steps == (major: 20, minor: 10), "\(steps) at zoom \(store.zoom)")
+        snapshot("06c-scale.png")
+        await menu("z", 6, .command, "Undo")
+        check("scale change is undoable", store.scale == 1 && mmDim.flatMap { store.model.object($0)?.dimensionLabel } == "50 mm")
         snapshot("06b-units.png")
         await menu("z", 6, .command, "Undo")
         await menu("z", 6, .command, "Undo")
@@ -550,7 +562,7 @@ final class UITestRunner {
     }
 
     private func labelCenter(_ id: UUID) -> CGPoint? {
-        guard case let .dimension(st, en, u, c)? = store.model.object(id)?.geometry else { return nil }
+        guard case let .dimension(st, en, u, c, _)? = store.model.object(id)?.geometry else { return nil }
         let box = DimensionStyle.labelRect(start: st, end: en, unit: u, custom: c)
         return CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
     }
@@ -577,7 +589,7 @@ final class UITestRunner {
         await key("\r", 36)
         check("Return commits the custom label", canvas.labelEditor == nil && store.model.object(id)?.dimensionLabel == "2.5 m",
               "\(String(describing: store.model.object(id)?.dimensionLabel))")
-        if case let .dimension(s0, e0, _, _)? = geometryBefore, case let .dimension(s1, e1, _, _)? = store.model.object(id)?.geometry {
+        if case let .dimension(s0, e0, _, _, _)? = geometryBefore, case let .dimension(s1, e1, _, _, _)? = store.model.object(id)?.geometry {
             check("custom label leaves the line geometry unchanged", s0 == s1 && e0 == e1)
         }
         await menu("z", 6, .command, "Undo")
@@ -593,7 +605,7 @@ final class UITestRunner {
         await key("\u{1b}", 53)
         check("Esc cancels label editing", canvas.labelEditor == nil && store.model.object(id)?.dimensionLabel == "2.5 m")
 
-        if case let .dimension(st, en, _, _)? = store.model.object(id)?.geometry {
+        if case let .dimension(st, en, _, _, _)? = store.model.object(id)?.geometry {
             await drag(from: st, to: CGPoint(x: st.x - 20, y: st.y))
             check("custom label survives endpoint edits", store.model.object(id)?.dimensionLabel == "2.5 m")
             await menu("z", 6, .command, "Undo")
@@ -817,7 +829,7 @@ final class UITestRunner {
             check("export includes brush paint", !isWhite(pixel(png, 930, 695)), "\(pixel(png, 930, 695))")
             check("export includes dimension lines", !isWhite(pixel(png, 950, 200)))
             func cornerIsOrange(_ object: PaintObject?) -> Bool {
-                guard case let .dimension(st, en, u, c)? = object?.geometry else { return false }
+                guard case let .dimension(st, en, u, c, _)? = object?.geometry else { return false }
                 let box = DimensionStyle.labelRect(start: st, end: en, unit: u, custom: c)
                 let p = pixel(png, Int(box.maxX) - 2, Int(box.minY) + 1)
                 return p.r > 200 && p.g > 90 && p.g < 170 && p.b < 60
@@ -825,7 +837,7 @@ final class UITestRunner {
             check("manually entered measure label shows the orange marker", cornerIsOrange(customLabelID.flatMap { store.model.object($0) }))
             check("automatic measure labels have no marker",
                   !objects("Dimension").filter { obj in
-                      if case .dimension(_, _, _, nil) = obj.geometry { return true } else { return false }
+                      if case .dimension(_, _, _, nil, _) = obj.geometry { return true } else { return false }
                   }.contains { cornerIsOrange($0) })
         }
         // …and with a temporary measure guide on screen.

@@ -4,28 +4,43 @@ import Foundation
 
 // MARK: Units
 
-/// Display unit for lengths. mm/cm are label units with a fixed scale (1 px = 1 mm), not tied to DPI.
+/// Display unit for lengths. mm/cm are label units scaled by the document's `measureScale`
+/// (millimetres per pixel, default 1 px = 1 mm), not tied to DPI. px always shows raw pixels.
 public enum MeasureUnit: String, Codable, CaseIterable, Hashable, Sendable {
     case px, mm, cm
 
-    public static let pixelsPerMillimetre = 1.0
-
-    public func value(fromPixels px: Double) -> Double {
+    /// Value in this unit for a length in document pixels.
+    public func value(fromPixels px: Double, mmPerPixel: Double = 1) -> Double {
         switch self {
         case .px: return px
-        case .mm: return px / Self.pixelsPerMillimetre
-        case .cm: return px / Self.pixelsPerMillimetre / 10
+        case .mm: return px * mmPerPixel
+        case .cm: return px * mmPerPixel / 10
+        }
+    }
+
+    /// Millimetres per unit (nil for px, which is not a physical unit).
+    public var millimetres: Double? {
+        switch self {
+        case .px: return nil
+        case .mm: return 1
+        case .cm: return 10
         }
     }
 
     /// "50 px", "42.4 mm", "4.24 cm".
-    public func format(_ pixels: Double) -> String { "\(formatValue(pixels)) \(rawValue)" }
+    public func format(_ pixels: Double, mmPerPixel: Double = 1) -> String {
+        "\(formatValue(pixels, mmPerPixel: mmPerPixel)) \(rawValue)"
+    }
 
     /// Number only, e.g. "4.24" (trailing zeros trimmed).
-    public func formatValue(_ pixels: Double) -> String {
-        let decimals = self == .cm ? 2 : 1
+    public func formatValue(_ pixels: Double, mmPerPixel: Double = 1) -> String {
+        Self.formatNumber(value(fromPixels: pixels, mmPerPixel: mmPerPixel), decimals: self == .cm ? 2 : 1)
+    }
+
+    /// Rounds to `decimals` places and trims trailing zeros, e.g. 4.20 -> "4.2".
+    public static func formatNumber(_ value: Double, decimals: Int) -> String {
         let scale = pow(10.0, Double(decimals))
-        let v = (value(fromPixels: pixels) * scale).rounded() / scale
+        let v = (value * scale).rounded() / scale
         var text = String(format: "%.\(decimals)f", v)
         while text.contains(".") && (text.hasSuffix("0") || text.hasSuffix(".")) { text.removeLast() }
         return text == "-0" ? "0" : text
@@ -42,10 +57,10 @@ public enum DimensionStyle {
     public static let customMarkerSize = 6.0
     public static let customMarkerColor = RGBAColor(red: 1, green: 0.5, blue: 0)
 
-    /// The custom label when one is set, otherwise the measured length in `unit`.
-    public static func label(start: CGPoint, end: CGPoint, unit: MeasureUnit, custom: String? = nil) -> String {
+    /// The custom label when one is set, otherwise the measured length in `unit` at `mmPerPixel`.
+    public static func label(start: CGPoint, end: CGPoint, unit: MeasureUnit, custom: String? = nil, mmPerPixel: Double = 1) -> String {
         if let custom = normalizedCustomLabel(custom) { return custom }
-        return unit.format(Measurement.length(from: start, to: end))
+        return unit.format(Measurement.length(from: start, to: end), mmPerPixel: mmPerPixel)
     }
 
     /// Trimmed custom label, or nil when it is blank (meaning "automatic").
@@ -55,8 +70,8 @@ public enum DimensionStyle {
     }
 
     /// Label box centred beside the segment midpoint, on the upper/left side.
-    public static func labelRect(start: CGPoint, end: CGPoint, unit: MeasureUnit, custom: String? = nil) -> CGRect {
-        let text = TextMetrics.size(of: label(start: start, end: end, unit: unit, custom: custom), fontSize: fontSize)
+    public static func labelRect(start: CGPoint, end: CGPoint, unit: MeasureUnit, custom: String? = nil, mmPerPixel: Double = 1) -> CGRect {
+        let text = TextMetrics.size(of: label(start: start, end: end, unit: unit, custom: custom, mmPerPixel: mmPerPixel), fontSize: fontSize)
         let marker = normalizedCustomLabel(custom) == nil ? 0 : customMarkerSize
         let size = CGSize(width: text.width + labelPadding.width * 2 + marker, height: text.height + labelPadding.height * 2)
         let mid = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)

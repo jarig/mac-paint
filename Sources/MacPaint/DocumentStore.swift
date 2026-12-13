@@ -71,7 +71,7 @@ final class DocumentStore: ObservableObject {
     var displayedLength: Double? {
         if let live = lineDraft ?? measureGuide { return live.length }
         switch selectedObject?.geometry {
-        case let .line(s, e)?, let .dimension(s, e, _, _)?: return Measurement.length(from: s, to: e)
+        case let .line(s, e)?, let .dimension(s, e, _, _, _)?: return Measurement.length(from: s, to: e)
         default: return nil
         }
     }
@@ -82,6 +82,20 @@ final class DocumentStore: ObservableObject {
         guard unit != model.measureUnit else { return }
         perform("Change Units") { $0.measureUnit = unit }
     }
+
+    /// Millimetres per document pixel used for mm/cm values.
+    var scale: Double { model.measureScale }
+
+    func setScale(_ mmPerPixel: Double) {
+        guard mmPerPixel.isFinite, mmPerPixel > 0, mmPerPixel != model.measureScale else { return }
+        perform("Change Scale") { $0.measureScale = mmPerPixel }
+    }
+
+    /// Length in document pixels formatted in the current unit and scale, e.g. "42.4 mm".
+    func format(_ pixels: Double) -> String { unit.format(pixels, mmPerPixel: scale) }
+
+    /// Number only, in the current unit and scale.
+    func formatValue(_ pixels: Double) -> String { unit.formatValue(pixels, mmPerPixel: scale) }
 
     static let zoomLevels: [CGFloat] = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8]
 
